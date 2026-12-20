@@ -1,0 +1,719 @@
+"""Telegram bot: approve Seerr requests and pick the releases to download."""
+
+import html
+import json
+import math
+import os
+import re
+import secrets
+import signal
+import sys
+import time
+import traceback
+import urllib.error
+import urllib.parse
+import urllib.request
+
+SEERR_INTERVAL = 30
+LONG_POLL = 25
+ARRIVAL_WAIT = 60
+OUTAGE_ALERT_AFTER = 600
+PAGE_SIZE = 5
+POSTERS = "https://image.tmdb.org/t/p/w342"
+
+# Radarr and Sonarr can live under a path, such as http://server/radarr.
+ADDRESS = r"https?://[\w.:-]+(/[\w./-]*)?"
+
+PENDING, APPROVED, DECLINED, FAILED, COMPLETED = 1, 2, 3, 4, 5
+
+
+def log(message):
+    print(message, file=sys.stderr, flush=True)
+
+
+class ApiError(Exception):
+    """Its text is safe to log and show: it never holds a URL, which for Telegram has the token."""
+
+    def __init__(self, service, status=None, detail=""):
+        self.service, self.status, self.detail = service, status, detail
+        super().__init__(f"{service}: {f'error {status}' if status else 'no answer'}")
+
+
+class NoRedirects(urllib.request.HTTPRedirectHandler):
+    """Following a redirect would send the API key to another address."""
+
+    def redirect_request(self, *args):
+        return None
+
+
+class Api:
+    opener = urllib.request.build_opener(NoRedirects, urllib.request.ProxyHandler({}))
+
+    def __init__(self, service, base, headers=None):
+        self.service, self.base, self.headers = service, base.rstrip("/"), headers or {}
+
+    def call(self, method, path, query=None, body=None, timeout=20):
+        url = self.base + path + ("?" + urllib.parse.urlencode(query) if query else "")
+        data = None if body is None else json.dumps(body).encode()
+        try:
+            request = urllib.request.Request(
+                url, data, {**self.headers, "Content-Type": "application/json"}, method=method
+            )
+            with self.opener.open(request, timeout=timeout) as response:
+                return json.loads(response.read() or b"null")
+        except urllib.error.HTTPError as error:
+            with error:
+                detail = error.read(2000).decode(errors="replace")
+            raise ApiError(self.service, error.code, detail) from None
+        except Exception:
+            raise ApiError(self.service) from None
+
+
+class Store:
+    def __init__(self, path):
+        self.path = path
+        try:
+            with open(path) as file:
+                self.data = json.load(file)
+        except FileNotFoundError:
+            self.data = {"offset": 0, "baseline": False, "requests": {}}
+
+    def save(self):
+        temporary = self.path + ".new"
+        with open(temporary, "w") as file:
+            json.dump(self.data, file)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, self.path)
+
+
+def short(text, length):
+    return text if len(text) <= length else text[: length - 1] + "…"
+
+
+def gigabytes(size):
+    return f"{size / 1e9:.1f} GB"
+
+
+def quality_name(release):
+    return ((release.get("quality") or {}).get("quality") or {}).get("name") or "Unknown quality"
+
+
+def poster_preview(poster):
+    """Telegram downloads the poster itself. Unlike a photo's caption, the text can stay long."""
+    if not poster:
+        return {"is_disabled": True}
+    return {"url": POSTERS + poster, "prefer_small_media": True, "show_above_text": True}
+
+
+def season_name(season):
+    return f"Season {season}" if season else "Specials"
+
+
+def covers(release):
+    """What part of a show a release holds. Empty for a film."""
+    seasons = release.get("seasonNumbers") or []
+    if len(seasons) > 1:
+        return f"Seasons {min(seasons)}-{max(seasons)}"
+    if release.get("fullSeason"):
+        return "Full season"
+    episodes = release.get("mappedEpisodeNumbers") or release.get("episodeNumbers") or []
+    return "+".join(f"E{number:02}" for number in episodes)
+
+
+def describe(number, release):
+    languages = ", ".join(l["name"] for l in release.get("languages") or []) or "Unknown language"
+    facts = [quality_name(release), languages, gigabytes(release.get("size") or 0)]
+    if covers(release):
+        facts.insert(0, covers(release))
+    if release.get("seeders") is not None:
+        facts.append(f"{release['seeders']} seeders")
+    lines = [f"<b>{number}.</b> {html.escape(' · '.join(facts))}"]
+    lines.append(f"<i>{html.escape(short(release.get('title') or '', 150))}</i>")
+    if release.get("sent"):
+        lines.append("⬇️ Downloading")
+    elif release.get("rejected"):
+        reason = (release.get("rejections") or ["outside your rules"])[0]
+        lines.append(f"⚠️ {html.escape(short(reason, 120))}")
+    return "\n".join(lines)
+
+
+def button_label(number, release):
+    facts = [str(number), covers(release), quality_name(release), gigabytes(release.get("size") or 0)]
+    return ("⚠️ " if release.get("rejected") else "") + " · ".join(filter(None, facts))
+
+
+def usable_for_film(releases, movie_id):
+    """Only releases Radarr matched to this film, the ones inside its rules first, in its order."""
+    matched = [
+        r for r in releases
+        if r.get("downloadAllowed") and r.get("mappedMovieId") in (None, movie_id)
+    ]
+    return sorted(matched, key=lambda r: bool(r.get("rejected")))
+
+
+def usable_for_season(releases, series_id, season):
+    """Like films, with whole seasons before single episodes."""
+    matched = [
+        r for r in releases
+        if r.get("downloadAllowed")
+        and r.get("mappedSeriesId") in (None, series_id)
+        and (r.get("mappedSeasonNumber") in (None, season) or season in (r.get("seasonNumbers") or []))
+    ]
+    return sorted(
+        matched,
+        key=lambda r: (
+            bool(r.get("rejected")),
+            not r.get("fullSeason"),
+            r.get("mappedEpisodeNumbers") or r.get("episodeNumbers") or [],
+        ),
+    )
+
+
+class Bot:
+    def __init__(self, telegram, seerr, radarr, sonarr, owner, store, sleep=time.sleep):
+        self.telegram, self.seerr = telegram, seerr
+        self.radarr, self.sonarr = radarr, sonarr
+        self.owner, self.store, self.sleep = owner, store, sleep
+        self.requests = store.data["requests"]
+        self.found = {}  # request id -> (season or None, releases); Radarr and Sonarr forget them too
+        self.seerr_down_since = None
+        self.outage_told = False
+
+    # Messages
+
+    def show(self, key, state, text, buttons=()):
+        """Saved before it is sent, so a message that fails to go out is sent later."""
+        entry = self.requests[key]
+        nonce = secrets.token_hex(4)
+        entry.update(
+            state=state,
+            nonce=nonce,
+            undelivered=True,
+            text=f"<b>{html.escape(entry['title'])}</b>\n{text}",
+            buttons=[
+                [{"text": label, "callback_data": ":".join([action, key, nonce, *map(str, extra)])}]
+                for label, action, *extra in buttons
+            ],
+        )
+        self.store.save()
+        self.deliver(key)
+
+    def deliver(self, key):
+        entry = self.requests[key]
+        message = {
+            "chat_id": self.owner,
+            "text": entry["text"],
+            "parse_mode": "HTML",
+            "link_preview_options": poster_preview(entry.get("poster")),
+            "reply_markup": {"inline_keyboard": entry["buttons"]},
+        }
+        try:
+            if not (entry.get("message_id") and self.edit(entry["message_id"], message)):
+                sent = self.telegram.call("POST", "/sendMessage", body=message)
+                entry["message_id"] = sent["result"]["message_id"]
+        except ApiError as error:
+            log(f"Request {key}: message not sent, will retry ({error})")
+            return
+        entry["undelivered"] = False
+        self.store.save()
+
+    def edit(self, message_id, message):
+        """False if the message is gone, for example because the owner deleted it."""
+        try:
+            self.telegram.call("POST", "/editMessageText", body={**message, "message_id": message_id})
+        except ApiError as error:
+            if error.status != 400:
+                raise
+            return "message is not modified" in error.detail
+        return True
+
+    def say(self, text):
+        self.telegram.call("POST", "/sendMessage", body={"chat_id": self.owner, "text": text})
+
+    # Seerr
+
+    def sync(self):
+        """Tell the owner about new requests, and about ones decided in Seerr itself."""
+        pending = self.list_requests("pending")
+        approved = self.list_requests("processing")
+
+        if not self.store.data["baseline"]:
+            for request in approved:
+                self.requests[str(request["id"])] = {"title": "", "state": "done"}
+            self.store.data["baseline"] = True
+            self.store.save()
+
+        for request in reversed(pending):
+            if str(request["id"]) not in self.requests:
+                self.ask(self.add(request), request)
+        for request in reversed(approved):
+            if str(request["id"]) not in self.requests:
+                self.offer_search(self.add(request), "Requested and already approved.")
+
+        waiting = {str(r["id"]) for r in pending}
+        for key, entry in list(self.requests.items()):
+            if entry["state"] == "pending" and key not in waiting:
+                self.decided_elsewhere(key)
+
+    def list_requests(self, status):
+        query = {"filter": status, "take": 100, "sort": "added"}
+        return self.seerr.call("GET", "/api/v1/request", query)["results"]
+
+    def add(self, request):
+        key, kind, tmdb = str(request["id"]), request["type"], request["media"]["tmdbId"]
+        poster = None
+        try:
+            details = self.seerr.call("GET", f"/api/v1/{kind}/{int(tmdb)}")
+            poster = details.get("posterPath")
+            name = details.get("title") or details.get("name") or ""
+            year = (details.get("releaseDate") or details.get("firstAirDate") or "")[:4]
+            title = f"{name} ({year})" if year else name
+        except ApiError:
+            title = ""
+        title = title or f"{'Film' if kind == 'movie' else 'Show'} with TMDB number {tmdb}"
+        self.requests[key] = {
+            "title": title, "type": kind, "tmdb": tmdb, "poster": poster, "state": "new"
+        }
+        if kind == "tv":
+            self.requests[key].update(
+                tvdb=request["media"].get("tvdbId"),
+                seasons=sorted(s["seasonNumber"] for s in request.get("seasons") or []),
+            )
+        return key
+
+    def ask(self, key, request):
+        who = html.escape((request.get("requestedBy") or {}).get("displayName") or "Someone")
+        text = f"Requested by {who}."
+        if request["type"] == "tv":
+            names = ", ".join(map(season_name, self.requests[key]["seasons"]))
+            text = f"Show requested by {who}: {names or 'no season given'}."
+        self.requests[key]["question"] = text
+        self.show_question(key)
+
+    def show_question(self, key, problem=""):
+        text = self.requests[key]["question"] + (f"\n\n{problem}" if problem else "")
+        self.show(key, "pending", text, [("✅ Approve", "approve"), ("❌ Reject", "reject")])
+
+    def offer_search(self, key, text, label="🔍 Find releases"):
+        if self.requests[key]["type"] == "tv":
+            self.offer_seasons(key, text)
+            return
+        self.show(key, "approved", text, [(label, "search"), ("Not now", "leave")])
+
+    def offer_seasons(self, key, text):
+        """Stays in the chat, as a season still airing is searched again for new episodes."""
+        entry = self.requests[key]
+        sent = []
+        for season, parts in entry.get("sent", {}).items():
+            filed = entry.get("filed", {}).get(season, [])
+            for mark, some in (("✅", filed), ("⬇️", [p for p in parts if p not in filed])):
+                if some:
+                    names = ", ".join(dict.fromkeys(some))
+                    sent.append(f"{mark} {season_name(int(season))}: {names}")
+        text = "\n".join(filter(None, [text, *sent])) or "✅ Approved. Pick a season to search."
+        buttons = [(f"🔍 {season_name(s)}", "search", s) for s in entry["seasons"]]
+        self.show(key, "approved", text, buttons)
+
+    def decided_elsewhere(self, key):
+        try:
+            status = self.seerr.call("GET", f"/api/v1/request/{key}")["status"]
+        except ApiError as error:
+            if error.status != 404:
+                raise
+            self.show(key, "done", "Deleted in Seerr.")
+            return
+        if status == DECLINED:
+            self.show(key, "done", "❌ Rejected in Seerr.")
+        elif status == COMPLETED:
+            self.show(key, "done", "Already in the library.")
+        elif status == FAILED:
+            self.show(key, "done", "Approved, but Seerr couldn't pass it on. Open Seerr to retry.")
+        elif status == APPROVED:
+            self.offer_search(key, "✅ Approved in Seerr.")
+
+    # Buttons
+
+    def approve(self, key):
+        if not self.decide(key, "approve"):
+            return
+        seasons = self.requests[key].get("seasons")
+        if seasons is None:
+            self.search(key)
+        elif len(seasons) == 1:
+            self.search(key, seasons[0])
+        else:
+            self.offer_search(key, "")
+
+    def reject(self, key):
+        if self.decide(key, "decline"):
+            self.show(key, "done", "❌ Rejected.")
+
+    def decide(self, key, decision):
+        try:
+            self.seerr.call("POST", f"/api/v1/request/{key}/{decision}")
+            log(f"Request {key}: {decision}")
+            return True
+        except ApiError as error:
+            if error.status in (404, 409):
+                self.decided_elsewhere(key)
+            else:
+                self.show_question(key, f"⚠️ That didn't work ({error}). Try again.")
+            return False
+
+    def search(self, key, season=None, anyway=False):
+        self.found.pop(key, None)
+        where = f" {season_name(season)}" if season is not None else ""
+        self.show(key, "searching", f"✅ Approved. Searching{where}…")
+        try:
+            if season is None:
+                releases = self.film_releases(key)
+            else:
+                releases = self.season_releases(key, season, anyway)
+        except ApiError as error:
+            self.offer_search(key, f"⚠️ The search didn't work ({error}).", "🔄 Search again")
+            return
+        if releases is None:
+            return
+        if not releases:
+            self.offer_search(
+                key,
+                f"No releases found{' for' + where if where else ''}. It may not be on the tracker "
+                "yet, or today's searches may be used up.",
+                "🔄 Search again",
+            )
+            return
+        self.found[key] = (season, releases)
+        self.choose(key, 0)
+
+    def film_releases(self, key):
+        """None if there is nothing to search for; the owner has been told why."""
+        tmdb = int(self.requests[key]["tmdb"])
+        movies = self.wait_for(lambda: self.radarr.call("GET", "/api/v3/movie", {"tmdbId": tmdb}))
+        if not movies:
+            self.offer_search(key, "⚠️ Approved, but it hasn't reached Radarr.", "🔄 Try again")
+            return None
+        movie = movies[0]
+        if movie.get("hasFile"):
+            self.show(key, "done", "Already in the library.")
+            return None
+        if self.radarr.call("GET", "/api/v3/queue/details", {"movieId": movie["id"]}):
+            self.show(key, "downloading", "⬇️ Already downloading in Radarr.")
+            return None
+        log(f"Request {key}: searching")
+        # Without a movieId, Radarr would fetch the tracker's whole feed instead.
+        releases = self.radarr.call(
+            "GET", "/api/v3/release", {"movieId": int(movie["id"])}, timeout=180
+        )
+        return usable_for_film(releases, movie["id"])
+
+    def season_releases(self, key, season, anyway):
+        """Like film_releases."""
+        found = self.wait_for(lambda: self.find_season(key, season))
+        name = season_name(season)
+        if not found:
+            self.offer_search(key, f"⚠️ Sonarr doesn't have {name} yet. Try again in a minute.")
+            return None
+        series_id, episodes = found
+        if episodes["episodeFileCount"] >= episodes["totalEpisodeCount"]:
+            self.offer_search(key, f"{name} is already in the library.")
+            return None
+        queue = self.sonarr.call("GET", "/api/v3/queue/details", {"seriesId": series_id})
+        downloading = sum(item.get("seasonNumber") == season for item in queue)
+        if downloading and not anyway:
+            self.show(
+                key,
+                "approved",
+                f"⬇️ {name}: {downloading} episode{'s' if downloading > 1 else ''} "
+                "already downloading in Sonarr.",
+                [("🔍 Search anyway", "search", season, "anyway"), ("Back", "leave")],
+            )
+            return None
+        log(f"Request {key}: searching season {season}")
+        # Without both, Sonarr would fetch the tracker's whole feed instead.
+        query = {"seriesId": int(series_id), "seasonNumber": int(season)}
+        releases = self.sonarr.call("GET", "/api/v3/release", query, timeout=180)
+        return usable_for_season(releases, series_id, season)
+
+    def find_season(self, key, season):
+        """Sonarr adds a show first and its episodes a little later; a search needs both."""
+        entry = self.requests[key]
+        for series in self.sonarr.call("GET", "/api/v3/series"):
+            same = entry["tvdb"] and series.get("tvdbId") == entry["tvdb"]
+            if same or series.get("tmdbId") == entry["tmdb"]:
+                for candidate in series["seasons"]:
+                    episodes = candidate.get("statistics") or {}
+                    if candidate["seasonNumber"] == season and episodes.get("totalEpisodeCount"):
+                        return series["id"], episodes
+        return None
+
+    def wait_for(self, find):
+        """Seerr passes an approved title on in the background."""
+        for attempt in range(ARRIVAL_WAIT // 2 + 1):
+            if attempt:
+                self.sleep(2)
+            found = find()
+            if found:
+                return found
+        return None
+
+    def choose(self, key, start):
+        if key not in self.found:
+            self.expired(key)
+            return
+        season, releases = self.found[key]
+        page = list(enumerate(releases))[start : start + PAGE_SIZE]
+        buttons = [(button_label(i + 1, r), "get", i) for i, r in page if not r.get("sent")]
+        following = start + PAGE_SIZE
+        if following < len(releases):
+            buttons.append((f"Show more ({len(releases) - following})", "more", following))
+        elif start:
+            buttons.append(("Back to the first ones", "more", 0))
+        buttons.append(("None of these" if season is None else "Back", "leave"))
+        title = "Pick a release:" if season is None else f"{season_name(season)}. Pick a release:"
+        self.show(
+            key, "choosing", "\n\n".join([title, *(describe(i + 1, r) for i, r in page)]), buttons
+        )
+
+    def get(self, key, index):
+        if key not in self.found:
+            self.expired(key)
+            return
+        season, releases = self.found[key]
+        release = releases[index]
+        manager = self.manager(key)
+        name = f"<i>{html.escape(short(release.get('title') or '', 150))}</i>"
+        self.show(key, "sending", f"Sending to {manager.service}…\n{name}")
+        try:
+            manager.call(
+                "POST",
+                "/api/v3/release",
+                body={"guid": release["guid"], "indexerId": release["indexerId"]},
+                timeout=60,
+            )
+        except ApiError as error:
+            if error.status == 404:
+                self.expired(key)
+            elif error.status == 409:
+                self.show(
+                    key,
+                    "choosing",
+                    "⚠️ Not downloaded: daily limit reached, or the tracker refused it.",
+                    [("Back to the list", "more", 0), ("Leave it", "leave")],
+                )
+            else:
+                self.unsure(key)
+            return
+        log(f"Request {key}: sent to {manager.service}")
+        if season is None:
+            self.found.pop(key, None)
+            size = gigabytes(release.get("size") or 0)
+            self.show(key, "downloading", f"⬇️ Downloading, {size}.\n{name}")
+            return
+        release["sent"] = True
+        sent = self.requests[key].setdefault("sent", {}).setdefault(str(season), [])
+        sent.append(covers(release) or "1 release")
+        if release.get("fullSeason"):
+            self.found.pop(key, None)
+            self.offer_search(key, "")
+        else:
+            self.choose(key, index // PAGE_SIZE * PAGE_SIZE)
+
+    def leave(self, key):
+        self.found.pop(key, None)
+        if self.requests[key]["type"] == "tv":
+            self.offer_search(key, "")
+            return
+        self.show(
+            key,
+            "approved",
+            "Nothing downloaded. The film stays in Radarr, approved.",
+            [("🔍 Search again", "search")],
+        )
+
+    def expired(self, key):
+        self.found.pop(key, None)
+        self.offer_search(key, "That list is too old to download from.", "🔄 Search again")
+
+    def unsure(self, key):
+        self.found.pop(key, None)
+        service = self.manager(key).service
+        self.offer_search(
+            key,
+            f"⚠️ {service} didn't confirm the download, so it may have started. "
+            f"Check {service} first.",
+            "🔄 Search again",
+        )
+
+    def check_downloads(self):
+        """Mark what has reached the library. Editing a message doesn't notify the owner."""
+        for key, entry in list(self.requests.items()):
+            if entry["state"] == "downloading":
+                movies = self.radarr.call("GET", "/api/v3/movie", {"tmdbId": int(entry["tmdb"])})
+                if movies and movies[0].get("hasFile"):
+                    self.show(key, "done", "✅ Downloaded, in the library.")
+            elif entry["state"] == "approved" and entry["type"] == "tv":
+                # Only while the season buttons show: a redraw would wipe a list being picked from.
+                if self.mark_filed(key):
+                    self.offer_seasons(key, "")
+
+    def mark_filed(self, key):
+        entry = self.requests[key]
+        news = False
+        for season, parts in entry.get("sent", {}).items():
+            filed = entry.setdefault("filed", {}).setdefault(season, [])
+            waiting = [part for part in dict.fromkeys(parts) if part not in filed]
+            found = self.find_season(key, int(season)) if waiting else None
+            if not found:
+                continue
+            series_id, statistics = found
+            episodes = self.sonarr.call(
+                "GET", "/api/v3/episode", {"seriesId": series_id, "seasonNumber": int(season)}
+            )
+            have = {e["episodeNumber"] for e in episodes if e.get("hasFile")}
+            whole = statistics["episodeFileCount"] >= max(statistics.get("episodeCount", 0), 1)
+            for part in waiting:
+                numbers = {int(number) for number in re.findall(r"E(\d+)", part)}
+                if numbers <= have if numbers else whole:
+                    filed.append(part)
+                    news = True
+        return news
+
+    def manager(self, key):
+        return self.sonarr if self.requests[key]["type"] == "tv" else self.radarr
+
+    # Telegram
+
+    def handle(self, update):
+        source = update.get("callback_query") or update.get("message") or {}
+        sender = (source.get("from") or {}).get("id")
+        if sender != self.owner:
+            log(f"Ignored a message from Telegram user {sender}")
+            return
+        if "callback_query" in update:
+            self.tap(source)
+        elif (source.get("chat") or {}).get("id") == self.owner:
+            waiting = sum(e["state"] == "pending" for e in self.requests.values())
+            self.say(f"I'm running. Requests waiting for you: {waiting}.")
+
+    def tap(self, callback):
+        action, key, nonce, *extra = (callback.get("data") or "").split(":") + [""] * 2
+        entry = self.requests.get(key)
+        current = bool(entry) and bool(nonce) and entry.get("nonce") == nonce
+        answer = {"callback_query_id": callback["id"]}
+        if not current:
+            answer["text"] = "That button is out of date."
+        try:
+            self.telegram.call("POST", "/answerCallbackQuery", body=answer)
+        except ApiError as error:
+            log(f"Tap not acknowledged ({error})")
+        if not current:
+            return
+        if action == "get":
+            self.get(key, int(extra[0]))
+        elif action == "more":
+            self.choose(key, int(extra[0]))
+        elif action == "search" and extra[0]:
+            self.search(key, int(extra[0]), anyway=extra[1] == "anyway")
+        elif action in ("approve", "reject", "search", "leave"):
+            getattr(self, action)(key)
+
+    def updates(self, timeout):
+        query = {
+            "offset": self.store.data["offset"],
+            "timeout": timeout,
+            "allowed_updates": json.dumps(["message", "callback_query"]),
+        }
+        return self.telegram.call("GET", "/getUpdates", query, timeout=timeout + 10)["result"]
+
+    # Running
+
+    def recover(self):
+        for key, entry in list(self.requests.items()):
+            if entry["state"] == "new":
+                del self.requests[key]
+            elif entry["state"] == "searching":
+                self.offer_search(key, "The search was interrupted.", "🔄 Search again")
+            elif entry["state"] == "sending":
+                self.unsure(key)
+
+    def check_seerr(self):
+        for key, entry in list(self.requests.items()):
+            if entry.get("undelivered"):
+                self.deliver(key)
+        try:
+            self.sync()
+        except ApiError as error:
+            log(f"Seerr check failed ({error})")
+            self.seerr_down_since = self.seerr_down_since or time.monotonic()
+            down_for = time.monotonic() - self.seerr_down_since
+            if down_for >= OUTAGE_ALERT_AFTER and not self.outage_told:
+                self.say("⚠️ I can't reach Seerr, so new requests won't show up here.")
+                self.outage_told = True
+            return
+        self.seerr_down_since = None
+        if self.outage_told:
+            self.say("Seerr is back.")
+            self.outage_told = False
+
+    def step(self, timeout=LONG_POLL):
+        for update in self.updates(timeout):
+            # Saved first: after a crash a tap is lost, never repeated.
+            self.store.data["offset"] = update["update_id"] + 1
+            self.store.save()
+            self.guarded(self.handle, update)
+
+    def guarded(self, action, *args):
+        try:
+            action(*args)
+            return True
+        except ApiError as error:
+            log(str(error))
+        except Exception as error:
+            # Only the place and the type: the text of an error could hold private data.
+            place = "".join(traceback.format_tb(error.__traceback__))
+            log(f"Unexpected {type(error).__name__}\n{place}")
+        return False
+
+    def run(self):
+        log("Started")
+        self.recover()
+        next_check = 0
+        while True:
+            if time.monotonic() >= next_check:
+                self.guarded(self.check_seerr)
+                self.guarded(self.check_downloads)
+                next_check = time.monotonic() + SEERR_INTERVAL
+            # A full wait could run past the next check.
+            until_check = math.ceil(next_check - time.monotonic())
+            if not self.guarded(self.step, max(0, min(LONG_POLL, until_check))):
+                self.sleep(10)
+
+
+def setting(name, pattern):
+    value = os.environ.get(name, "").strip()
+    if not re.fullmatch(pattern, value):
+        sys.exit(f"The setting {name} is missing or malformed")
+    return value
+
+
+def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    token = setting("TELEGRAM_BOT_TOKEN", r"\d+:[\w-]+")
+    telegram_url = os.environ.get("TELEGRAM_URL", "https://api.telegram.org")
+    key = r"[\w=+/-]+"
+    Bot(
+        telegram=Api("Telegram", f"{telegram_url}/bot{token}"),
+        seerr=Api("Seerr", setting("SEERR_URL", ADDRESS),
+                  {"X-Api-Key": setting("SEERR_API_KEY", key)}),
+        radarr=Api("Radarr", setting("RADARR_URL", ADDRESS),
+                   {"X-Api-Key": setting("RADARR_API_KEY", key)}),
+        sonarr=Api("Sonarr", setting("SONARR_URL", ADDRESS),
+                   {"X-Api-Key": setting("SONARR_API_KEY", key)}),
+        owner=int(setting("TELEGRAM_OWNER_ID", r"\d+")),
+        store=Store(os.environ.get("STATE_FILE", "/data/state.json")),
+    ).run()
+
+
+if __name__ == "__main__":
+    main()

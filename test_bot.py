@@ -1,0 +1,483 @@
+import contextlib
+import io
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+import bot as bot_module
+from bot import Api, ApiError, Bot, Store
+from fakes import OWNER, RADARR_KEY, SEERR_KEY, SONARR_KEY, TOKEN, World, release, season_release
+
+SEARCH = ("GET", "/api/v3/release")
+GRAB = ("POST", "/api/v3/release")
+
+
+class BotTest(unittest.TestCase):
+    def setUp(self):
+        self.world = World()
+        self.addCleanup(self.world.close)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.state = os.path.join(folder.name, "state.json")
+        self.logs = io.StringIO()
+        redirect = contextlib.redirect_stderr(self.logs)
+        redirect.__enter__()
+        self.addCleanup(redirect.__exit__, None, None, None)
+        self.bot = self.start()
+
+    def start(self):
+        url = self.world.url
+        bot = Bot(
+            Api("Telegram", f"{url}/bot{TOKEN}"),
+            Api("Seerr", url, {"X-Api-Key": SEERR_KEY}),
+            Api("Radarr", url, {"X-Api-Key": RADARR_KEY}),
+            Api("Sonarr", url, {"X-Api-Key": SONARR_KEY}),
+            OWNER, Store(self.state), sleep=lambda _: None,
+        )
+        bot.recover()
+        return bot
+
+    def tap(self, label, **kwargs):
+        data = self.world.tap(label, **kwargs)
+        self.bot.step(0)
+        return data
+
+    def last(self):
+        return self.world.messages[max(self.world.messages)]
+
+    def buttons(self):
+        return [b["text"] for row in self.last()["reply_markup"]["inline_keyboard"] for b in row]
+
+    def request_and_approve(self):
+        self.world.request(1)
+        self.bot.check_seerr()
+        self.tap("Approve")
+
+    def test_film_from_request_to_download(self):
+        self.world.request(1)
+        self.bot.check_seerr()
+        self.assertIn("Dune: Part Two (2024)", self.last()["text"])
+        self.assertIn("Ana", self.last()["text"])
+        self.assertEqual(0, self.world.count(*SEARCH))
+
+        self.tap("Approve")
+        self.assertEqual(2, self.world.seerr[1]["status"])
+        self.assertEqual(1, self.world.count(*SEARCH))
+        self.assertIn("WEBDL-1080p · Spanish, English · 9.0 GB · 11 seeders", self.last()["text"])
+        self.assertIn("&lt;x&gt;", self.last()["text"])
+        self.assertEqual([], self.world.grabbed)
+
+        self.tap("2 ·")
+        self.assertEqual([{"guid": "guid-2", "indexerId": 1}], self.world.grabbed)
+        self.assertIn("Downloading", self.last()["text"])
+        self.assertEqual([], self.buttons())
+        self.assertEqual(1, len(self.world.messages))
+
+    def test_poster_stays_above_the_text(self):
+        self.request_and_approve()
+        preview = self.last()["link_preview_options"]
+        self.assertEqual("https://image.tmdb.org/t/p/w342/dune.jpg", preview["url"])
+        self.assertTrue(preview["show_above_text"])
+
+    def test_title_without_a_poster(self):
+        self.world.request(1, kind="tv", tmdb=4588)
+        self.bot.check_seerr()
+        self.assertEqual({"is_disabled": True}, self.last()["link_preview_options"])
+
+    def test_reject(self):
+        self.world.request(1)
+        self.bot.check_seerr()
+        self.tap("Reject")
+        self.assertEqual(3, self.world.seerr[1]["status"])
+        self.assertEqual(0, self.world.count(*SEARCH))
+
+    def test_request_is_announced_once(self):
+        self.world.request(1)
+        self.bot.check_seerr()
+        self.bot.check_seerr()
+        self.bot = self.start()
+        self.bot.check_seerr()
+        self.assertEqual(1, len(self.world.messages))
+
+    def test_only_the_owner_is_obeyed(self):
+        self.world.request(1)
+        self.bot.check_seerr()
+        self.tap("Approve", sender=666)
+        self.world.add_update({"message": {"from": {"id": 666}, "chat": {"id": 666}, "text": "hi"}})
+        self.bot.step(0)
+        self.assertEqual(1, self.world.seerr[1]["status"])
+        self.assertEqual(1, len(self.world.messages))
+
+    def test_double_tap_acts_once(self):
+        self.world.request(1)
+        self.bot.check_seerr()
+        self.world.tap("Approve")
+        self.tap("Approve")
+        self.assertEqual(1, self.world.count(*SEARCH))
+        self.world.tap("1 ·")
+        self.tap("2 ·")
+        self.assertEqual(1, len(self.world.grabbed))
+
+    def test_made_up_buttons_are_ignored(self):
+        self.world.request(1)
+        self.bot.check_seerr()
+        for data in ("", "approve", "approve:1", "approve:1:", "approve:1:bad", "get:9:x:0"):
+            self.world.send_data(data)
+        self.bot.step(0)
+        self.assertEqual(1, self.world.seerr[1]["status"])
+        self.assertNotIn("Unexpected", self.logs.getvalue())
+
+    def test_show_more_and_none(self):
+        self.request_and_approve()
+        self.tap("Show more (2)")
+        self.assertIn("7 ·", " ".join(self.buttons()))
+        self.assertEqual(1, self.world.count(*SEARCH))
+        self.tap("None of these")
+        self.assertEqual([], self.world.grabbed)
+        self.assertEqual(["🔍 Search again"], self.buttons())
+
+    def test_other_films_are_hidden_and_rejected_releases_come_last(self):
+        self.world.releases = [release(1, rejected=True), release(2, allowed=False),
+                               release(3, movie=99), release(4)]
+        self.request_and_approve()
+        self.assertEqual(3, len(self.buttons()))
+        self.assertTrue(self.buttons()[1].startswith("⚠️ 2 ·"))
+        self.tap("1 ·")
+        self.assertEqual("guid-4", self.world.grabbed[0]["guid"])
+
+    def test_nothing_found(self):
+        self.world.releases = []
+        self.request_and_approve()
+        self.assertIn("No releases found", self.last()["text"])
+        self.tap("Search again")
+        self.assertEqual(2, self.world.count(*SEARCH))
+
+    def test_no_search_if_already_downloading_or_in_library(self):
+        self.world.queue = [{"id": 1}]
+        self.request_and_approve()
+        self.assertIn("Already downloading", self.last()["text"])
+        self.assertEqual(0, self.world.count(*SEARCH))
+
+    def test_film_that_never_reaches_radarr(self):
+        self.world.reaches_radarr = False
+        self.request_and_approve()
+        self.assertIn("hasn't reached Radarr", self.last()["text"])
+        self.assertEqual(0, self.world.count(*SEARCH))
+
+    def test_old_list_offers_a_new_search(self):
+        self.request_and_approve()
+        self.world.fail[GRAB] = (404, {})
+        self.tap("1 ·")
+        self.assertIn("too old", self.last()["text"])
+
+    def test_tracker_refuses_the_download(self):
+        self.request_and_approve()
+        self.world.fail[GRAB] = (409, {})
+        self.tap("1 ·")
+        self.assertIn("Not downloaded", self.last()["text"])
+        self.tap("Back to the list")
+        self.assertIn("Pick a release", self.last()["text"])
+        self.assertEqual(1, self.world.count(*SEARCH))
+
+    def test_unconfirmed_download_is_not_repeated(self):
+        self.request_and_approve()
+        self.world.fail[GRAB] = (500, {})
+        self.tap("1 ·")
+        self.assertIn("may have started", self.last()["text"])
+        self.assertEqual(1, self.world.count(*GRAB))
+
+    def test_list_is_lost_on_restart_but_can_be_searched_again(self):
+        self.request_and_approve()
+        self.bot = self.start()
+        self.tap("1 ·")
+        self.assertEqual([], self.world.grabbed)
+        self.assertIn("🔄 Search again", self.buttons())
+
+    def test_stopped_while_searching_or_sending(self):
+        self.request_and_approve()
+        for state, text in (("searching", "interrupted"), ("sending", "may have started")):
+            self.bot.requests["1"]["state"] = state
+            self.bot.store.save()
+            self.bot = self.start()
+            self.assertIn(text, self.last()["text"])
+
+    def test_decided_in_seerr(self):
+        for number in (1, 2, 3):
+            self.world.request(number)
+        self.bot.check_seerr()
+        self.world.seerr[1]["status"] = 2
+        self.world.seerr[2]["status"] = 3
+        del self.world.seerr[3]
+        self.bot.check_seerr()
+        texts = [self.world.messages[n]["text"] for n in (1, 2, 3)]
+        self.assertIn("Approved in Seerr", texts[0])
+        self.assertIn("Rejected in Seerr", texts[1])
+        self.assertIn("Deleted in Seerr", texts[2])
+        self.assertEqual(0, self.world.count(*SEARCH))
+
+    def test_rejecting_what_was_just_approved_in_seerr(self):
+        self.world.request(1)
+        self.bot.check_seerr()
+        self.world.seerr[1]["status"] = 2
+        self.tap("Reject")
+        self.assertIn("Approved in Seerr", self.last()["text"])
+
+    def test_owners_own_request_waits_for_a_tap(self):
+        self.world.request(1, status=2)
+        self.bot.check_seerr()
+        self.assertEqual({}, self.world.messages)
+        self.world.request(2, status=2)
+        self.world.movies[693134] = {"id": 7, "hasFile": False}
+        self.bot.check_seerr()
+        self.assertIn("already approved", self.last()["text"])
+        self.assertEqual(0, self.world.count(*SEARCH))
+        self.tap("Find releases")
+        self.assertIn("Pick a release", self.last()["text"])
+
+    def approve_show(self, seasons=(1,)):
+        self.world.request(1, kind="tv", tmdb=4588, seasons=seasons)
+        self.bot.check_seerr()
+        self.tap("Approve")
+
+    def test_one_season_from_request_to_download(self):
+        self.world.add_series()
+        self.approve_show()
+        self.assertIn("ER (1994)", self.last()["text"])
+        self.assertIn("Full season · WEBDL-1080p", self.last()["text"])
+        self.assertEqual([1], self.world.season_searches)
+        self.assertEqual([], self.world.grabbed)
+        self.tap("1 · Full season")
+        self.assertEqual([{"guid": "guid-1", "indexerId": 1}], self.world.grabbed)
+        self.assertIn("⬇️ Season 1: Full season", self.last()["text"])
+        self.assertEqual(0, self.world.count("GET", "/api/v3/movie"))
+
+    def test_each_season_is_searched_only_when_tapped(self):
+        self.world.add_series()
+        self.approve_show(seasons=(2, 1, 0))
+        self.assertEqual(["🔍 Specials", "🔍 Season 1", "🔍 Season 2"], self.buttons())
+        self.assertEqual([], self.world.season_searches)
+        self.world.season_releases = [season_release(1, season=2)]
+        self.tap("Season 2")
+        self.assertEqual([2], self.world.season_searches)
+        self.tap("Full season")
+        self.world.season_releases = [season_release(5)]
+        self.tap("Season 1")
+        self.tap("Full season")
+        self.assertIn("Season 2: Full season\n⬇️ Season 1: Full season", self.last()["text"])
+        self.assertEqual(["guid-1", "guid-5"], [g["guid"] for g in self.world.grabbed])
+
+    def test_several_episodes_from_one_search(self):
+        self.world.add_series()
+        self.world.season_releases = [season_release(2, [2]), season_release(1, [1]),
+                                      season_release(3, [3, 4])]
+        self.approve_show()
+        self.assertEqual("1 · E01 · WEBDL-1080p · 9.0 GB", self.buttons()[0])
+        self.world.tap("1 ·")
+        self.tap("1 ·")
+        self.assertEqual(1, len(self.world.grabbed))
+        self.assertEqual(3, len(self.buttons()))
+        self.tap("3 · E03+E04")
+        self.tap("Back")
+        self.assertIn("Season 1: E01, E03+E04", self.last()["text"])
+        self.assertEqual(["guid-1", "guid-3"], [g["guid"] for g in self.world.grabbed])
+        self.assertEqual([1], self.world.season_searches)
+
+    def test_season_lists_leave_out_other_shows_and_seasons(self):
+        self.world.add_series()
+        self.world.season_releases = [
+            season_release(1, season=2), season_release(2, series=99),
+            season_release(3, downloadAllowed=False), season_release(4, [1]),
+            season_release(5, rejected=True), season_release(6),
+            season_release(7, seasonNumbers=[1, 2, 3], rejected=True),
+        ]
+        self.approve_show()
+        self.assertEqual(
+            ["1 · Full season", "2 · E01", "⚠️ 3 · Full season", "⚠️ 4 · Seasons 1-3", "Back"],
+            [" · ".join(b.split(" · ")[:2]) for b in self.buttons()],
+        )
+
+    def test_film_is_marked_once_in_the_library(self):
+        self.request_and_approve()
+        self.tap("1 ·")
+        self.bot.check_downloads()
+        self.assertIn("Downloading", self.last()["text"])
+        self.world.movies[693134]["hasFile"] = True
+        self.bot = self.start()
+        self.bot.check_downloads()
+        self.assertIn("✅ Downloaded, in the library", self.last()["text"])
+        self.assertEqual(1, len(self.world.messages))
+        edits = self.world.count("POST", "/editMessageText")
+        self.bot.check_downloads()
+        self.assertEqual(edits, self.world.count("POST", "/editMessageText"))
+
+    def test_season_is_marked_once_in_the_library(self):
+        self.world.add_series()
+        self.approve_show()
+        self.tap("1 ·")
+        self.world.add_series(files=9)
+        self.bot.check_downloads()
+        self.assertIn("⬇️ Season 1: Full season", self.last()["text"])
+        self.world.add_series(files=10)
+        self.bot.check_downloads()
+        self.assertIn("✅ Season 1: Full season", self.last()["text"])
+        self.assertNotIn("⬇️", self.last()["text"])
+
+    def test_episodes_are_marked_one_by_one(self):
+        self.world.add_series()
+        self.world.season_releases = [season_release(1, [1]), season_release(2, [1]),
+                                      season_release(3, [3, 4])]
+        self.approve_show()
+        for label in ("1 ·", "2 ·", "3 ·"):
+            self.tap(label)
+        self.world.episodes_filed = {1, 3}
+        self.bot.check_downloads()
+        self.assertIn("Pick a release", self.last()["text"])
+        self.tap("Back")
+        self.bot.check_downloads()
+        self.assertIn("✅ Season 1: E01\n⬇️ Season 1: E03+E04", self.last()["text"])
+        self.assertEqual(["🔍 Season 1"], self.buttons())
+
+    def test_waits_until_sonarr_has_the_episodes(self):
+        self.world.add_series(total=0)
+        waits = []
+
+        def sleep(seconds):
+            waits.append(seconds)
+            if len(waits) == 3:
+                self.world.add_series()
+
+        self.bot.sleep = sleep
+        self.approve_show()
+        self.assertEqual(3, len(waits))
+        self.assertEqual([1], self.world.season_searches)
+
+    def test_show_that_never_reaches_sonarr(self):
+        self.approve_show()
+        self.assertIn("Sonarr doesn't have Season 1 yet", self.last()["text"])
+        self.assertEqual([], self.world.season_searches)
+        self.assertEqual(["🔍 Season 1"], self.buttons())
+
+    def test_season_already_in_the_library(self):
+        self.world.add_series(files=10)
+        self.approve_show()
+        self.assertIn("already in the library", self.last()["text"])
+        self.assertEqual([], self.world.season_searches)
+
+    def test_season_already_downloading_needs_another_tap(self):
+        self.world.add_series()
+        self.world.season_queue = [{"seasonNumber": 1}, {"seasonNumber": 1}, {"seasonNumber": 2}]
+        self.approve_show()
+        self.assertIn("2 episodes already downloading", self.last()["text"])
+        self.assertEqual([], self.world.season_searches)
+        self.tap("Search anyway")
+        self.assertEqual([1], self.world.season_searches)
+
+    def test_unconfirmed_season_names_sonarr(self):
+        self.world.add_series()
+        self.approve_show()
+        self.world.fail[GRAB] = (500, {})
+        self.tap("1 ·")
+        self.assertIn("Check Sonarr first", self.last()["text"])
+        self.assertEqual(["🔍 Season 1"], self.buttons())
+
+    def test_owners_own_show_waits_for_a_tap(self):
+        self.bot.check_seerr()
+        self.world.add_series()
+        self.world.request(1, kind="tv", tmdb=4588, status=2, seasons=(2,))
+        self.bot.check_seerr()
+        self.assertIn("already approved", self.last()["text"])
+        self.assertEqual(["🔍 Season 2"], self.buttons())
+        self.assertEqual([], self.world.season_searches)
+
+    def test_message_is_sent_later_if_telegram_fails(self):
+        self.world.request(1)
+        self.world.fail[("POST", "/sendMessage")] = (500, {})
+        self.bot.check_seerr()
+        self.assertEqual({}, self.world.messages)
+        self.world.fail.clear()
+        self.bot.check_seerr()
+        self.assertEqual(1, len(self.world.messages))
+
+    def test_seerr_outage_is_told_once(self):
+        listing = ("GET", "/api/v1/request")
+        self.world.fail[listing] = (500, {})
+        self.addCleanup(setattr, bot_module, "OUTAGE_ALERT_AFTER", bot_module.OUTAGE_ALERT_AFTER)
+        bot_module.OUTAGE_ALERT_AFTER = 0
+        self.bot.check_seerr()
+        self.bot.check_seerr()
+        self.assertEqual(1, len(self.world.messages))
+        self.world.fail.clear()
+        self.bot.check_seerr()
+        self.assertIn("back", self.last()["text"])
+
+    def test_waiting_for_taps_does_not_delay_the_next_check(self):
+        self.addCleanup(setattr, bot_module, "SEERR_INTERVAL", bot_module.SEERR_INTERVAL)
+        bot_module.SEERR_INTERVAL = 10
+        waits = []
+
+        def step(timeout=bot_module.LONG_POLL):
+            waits.append(timeout)
+            raise SystemExit
+
+        self.bot.step = step
+        with self.assertRaises(SystemExit):
+            self.bot.run()
+        self.assertLessEqual(waits[0], 10)
+
+    def test_redirects_are_refused(self):
+        self.world.fail[("GET", "/api/v1/request")] = (302, {})
+        with self.assertRaises(ApiError):
+            self.bot.sync()
+        self.assertEqual(0, self.world.count("GET", "/stolen"))
+
+    def test_secrets_stay_out_of_logs_and_state(self):
+        self.request_and_approve()
+        self.world.close()
+        self.bot.guarded(self.bot.step, 0)
+        self.bot.guarded(self.bot.check_seerr)
+        with open(self.state) as file:
+            written = self.logs.getvalue() + file.read()
+        self.assertIn("no answer", written)
+        for secret in (TOKEN, SEERR_KEY, RADARR_KEY, SONARR_KEY, "guid-"):
+            self.assertNotIn(secret, written)
+
+    def test_addresses_accepted_in_the_settings(self):
+        for good in ("http://radarr:7878", "http://10.0.0.2:7878/", "https://example.com/radarr"):
+            self.assertTrue(re.fullmatch(bot_module.ADDRESS, good), good)
+        for bad in ("", "radarr:7878", "http://user:pass@radarr", "http://radarr/?apikey=1"):
+            self.assertFalse(re.fullmatch(bot_module.ADDRESS, bad), bad)
+
+    def test_the_real_program_runs_and_stops(self):
+        self.world.request(1)
+        program = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot.py")
+        process = subprocess.Popen([sys.executable, program], stderr=subprocess.PIPE, env={
+            "TELEGRAM_URL": self.world.url, "TELEGRAM_BOT_TOKEN": TOKEN,
+            "TELEGRAM_OWNER_ID": str(OWNER), "SEERR_URL": self.world.url,
+            "SEERR_API_KEY": SEERR_KEY, "RADARR_URL": self.world.url,
+            "RADARR_API_KEY": RADARR_KEY, "SONARR_URL": self.world.url,
+            "SONARR_API_KEY": SONARR_KEY, "STATE_FILE": self.state,
+        })
+        self.addCleanup(process.stderr.close)
+        self.addCleanup(process.kill)
+        self.wait_until(lambda: self.world.messages)
+        self.world.tap("Approve")
+        self.wait_until(lambda: "Pick a release" in self.last()["text"])
+        self.world.tap("1 ·")
+        self.wait_until(lambda: "Downloading" in self.last()["text"])
+        process.terminate()
+        self.assertEqual(0, process.wait(10))
+        self.assertEqual(1, len(self.world.grabbed))
+
+    def wait_until(self, condition):
+        deadline = time.monotonic() + 10
+        while not condition():
+            self.assertLess(time.monotonic(), deadline, "Timed out")
+            time.sleep(0.02)
+
+
+if __name__ == "__main__":
+    unittest.main()

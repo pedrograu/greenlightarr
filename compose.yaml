@@ -1,0 +1,14 @@
+services:
+  greenlightarr:
+    build: .
+    env_file: .env
+    volumes:
+      - data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    restart: unless-stopped
+
+volumes:
+  data:
