@@ -77,6 +77,7 @@ class BotTest(unittest.TestCase):
         self.assertEqual(2, self.world.seerr[1]["status"])
         self.assertEqual(1, self.world.count(*SEARCH))
         self.assertIn("WEBDL-1080p · Spanish, English · 9.0 GB · 11 seeders", self.last()["text"])
+        self.assertIn("⭐ <b>1.</b>", self.last()["text"])
         self.assertIn("&lt;x&gt;", self.last()["text"])
         self.assertEqual([], self.world.grabbed)
 
@@ -90,13 +91,13 @@ class BotTest(unittest.TestCase):
         self.search("dune")
         self.assertEqual(["dune"], self.world.searched)
         text = self.last()["text"]
-        self.assertIn("1.</b> 🎬 Dune: Part Two (2024)", text)
-        self.assertIn("Dune (1984) · In the library", text)
+        self.assertIn("➕ 🎬 <b>Dune: Part Two (2024)</b>\n", text)
+        self.assertIn("✅ 🎬 <b>Dune (1984)</b> · In the library", text)
         self.assertNotIn("Someone Famous", text)
-        self.assertIn("Dunes &amp; &lt;Sand&gt;\n", text)
-        self.assertIn("📺 ER (1994) · Partly in the library", text)
+        self.assertIn("<b>Dunes &amp; &lt;Sand&gt;</b>\n", text)
+        self.assertIn("🟡 📺 <b>ER (1994)</b> · Partly in the library", text)
         self.assertEqual(
-            ["1 · Dune: Part Two (2024)", "3 · Dunes & <Sand>", "4 · ER (1994)"], self.buttons()
+            ["➕ Dune: Part Two (2024)", "➕ Dunes & <Sand>", "➕ ER (1994)"], self.buttons()
         )
         self.assertEqual({}, self.world.seerr)
 
@@ -258,6 +259,12 @@ class BotTest(unittest.TestCase):
         self.tap("1 ·")
         self.assertEqual("guid-4", self.world.grabbed[0]["guid"])
 
+    def test_no_star_when_every_release_breaks_the_rules(self):
+        self.world.releases = [release(1, rejected=True), release(2, rejected=True)]
+        self.request_and_approve()
+        self.assertNotIn("⭐", self.last()["text"])
+        self.assertTrue(self.buttons()[0].startswith("⚠️ 1 ·"))
+
     def test_nothing_found(self):
         self.world.releases = []
         self.request_and_approve()
@@ -384,7 +391,7 @@ class BotTest(unittest.TestCase):
         self.world.season_releases = [season_release(2, [2]), season_release(1, [1]),
                                       season_release(3, [3, 4])]
         self.approve_show()
-        self.assertEqual("1 · E01 · WEBDL-1080p · 9.0 GB", self.buttons()[0])
+        self.assertEqual("⭐ 1 · E01 · WEBDL-1080p · 9.0 GB", self.buttons()[0])
         self.world.tap("1 ·")
         self.tap("1 ·")
         self.assertEqual(1, len(self.world.grabbed))
@@ -405,7 +412,7 @@ class BotTest(unittest.TestCase):
         ]
         self.approve_show()
         self.assertEqual(
-            ["1 · Full season", "2 · E01", "⚠️ 3 · Full season", "⚠️ 4 · Seasons 1-3", "Back"],
+            ["⭐ 1 · Full season", "2 · E01", "⚠️ 3 · Full season", "⚠️ 4 · Seasons 1-3", "Back"],
             [" · ".join(b.split(" · ")[:2]) for b in self.buttons()],
         )
 

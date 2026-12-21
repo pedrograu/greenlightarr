@@ -36,9 +36,9 @@ KEYBOARD = {
 }
 ASK_TITLE = {"force_reply": True, "input_field_placeholder": "Title of a film or show"}
 
-# What Seerr knows of a title, from its mediaInfo.status.
-IN_LIBRARY = {2: "Requested", 3: "Requested", 4: "Partly in the library", 5: "In the library",
-              6: "Blocklisted"}
+# What Seerr knows of a title, from its mediaInfo.status. Unknown ones can be requested.
+IN_LIBRARY = {2: ("⏳", "Requested"), 3: ("⏳", "Requested"), 4: ("🟡", "Partly in the library"),
+              5: ("✅", "In the library"), 6: ("⛔", "Blocklisted")}
 
 
 def log(message):
@@ -158,7 +158,7 @@ def describe(number, release):
         facts.insert(0, covers(release))
     if release.get("seeders") is not None:
         facts.append(f"{release['seeders']} seeders")
-    lines = [f"<b>{number}.</b> {html.escape(' · '.join(facts))}"]
+    lines = [f"{star(number, release)}<b>{number}.</b> {html.escape(' · '.join(facts))}"]
     lines.append(f"<i>{html.escape(short(release.get('title') or '', 150))}</i>")
     if release.get("sent"):
         lines.append("⬇️ Downloading")
@@ -168,9 +168,15 @@ def describe(number, release):
     return "\n".join(lines)
 
 
+def star(number, release):
+    """Radarr and Sonarr rank their best release first, and the lists keep that order."""
+    return "⭐ " if number == 1 and not release.get("rejected") else ""
+
+
 def button_label(number, release):
     facts = [str(number), covers(release), quality_name(release), gigabytes(release.get("size") or 0)]
-    return ("⚠️ " if release.get("rejected") else "") + " · ".join(filter(None, facts))
+    mark = "⚠️ " if release.get("rejected") else star(number, release)
+    return mark + " · ".join(filter(None, facts))
 
 
 def usable_for_film(releases, movie_id):
@@ -284,7 +290,7 @@ class Bot:
                 self.ask(self.add(request), request)
         for request in reversed(approved):
             if str(request["id"]) not in self.requests:
-                self.offer_search(self.add(request), "Requested and already approved.")
+                self.offer_search(self.add(request), "✅ Requested and already approved.")
 
         waiting = {str(r["id"]) for r in pending}
         for key, entry in list(self.requests.items()):
@@ -319,10 +325,10 @@ class Bot:
 
     def ask(self, key, request):
         who = html.escape((request.get("requestedBy") or {}).get("displayName") or "Someone")
-        text = f"Requested by {who}."
+        text = f"⏳ Requested by {who}."
         if request["type"] == "tv":
             names = ", ".join(map(season_name, self.requests[key]["seasons"]))
-            text = f"Show requested by {who}: {names or 'no season given'}."
+            text = f"⏳ Show requested by {who}: {names or 'no season given'}."
         self.requests[key]["question"] = text
         self.show_question(key)
 
@@ -356,14 +362,14 @@ class Bot:
         except ApiError as error:
             if error.status != 404:
                 raise
-            self.show(key, "done", "Deleted in Seerr.")
+            self.show(key, "done", "❌ Deleted in Seerr.")
             return
         if status == DECLINED:
             self.show(key, "done", "❌ Rejected in Seerr.")
         elif status == COMPLETED:
-            self.show(key, "done", "Already in the library.")
+            self.show(key, "done", "✅ Already in the library.")
         elif status == FAILED:
-            self.show(key, "done", "Approved, but Seerr couldn't pass it on. Open Seerr to retry.")
+            self.show(key, "done", "⚠️ Approved, but Seerr couldn't pass it on. Open Seerr to retry.")
         elif status == APPROVED:
             self.offer_search(key, "✅ Approved in Seerr.")
 
@@ -399,16 +405,16 @@ class Bot:
             return
         nonce = secrets.token_hex(4)
         lines, buttons = [f"Found in Seerr for “{html.escape(query)}”:"], []
-        for number, result in enumerate(results, 1):
-            icon = "🎬" if result["mediaType"] == "movie" else "📺"
+        for index, result in enumerate(results):
+            kind = "🎬" if result["mediaType"] == "movie" else "📺"
             name = match_name(result)
-            note = IN_LIBRARY.get((result.get("mediaInfo") or {}).get("status"))
+            mark, note = IN_LIBRARY.get((result.get("mediaInfo") or {}).get("status"), ("➕", ""))
             lines.append(
-                f"<b>{number}.</b> {icon} {html.escape(name)}" + (f" · {note}" if note else "")
+                f"{mark} {kind} <b>{html.escape(name)}</b>" + (f" · {note}" if note else "")
             )
             if requestable(result):
-                data = f"pick:matches:{nonce}:{number - 1}"
-                buttons.append([{"text": f"{number} · {short(name, 40)}", "callback_data": data}])
+                data = f"pick:matches:{nonce}:{index}"
+                buttons.append([{"text": f"➕ {short(name, 40)}", "callback_data": data}])
         if not buttons:
             lines.append("\nNothing here can be requested.")
         sent = self.telegram.call("POST", "/sendMessage", body={
@@ -437,7 +443,7 @@ class Bot:
             request = self.seerr.call("POST", "/api/v1/request", body=body)
         except ApiError as error:
             if error.status == 409:
-                problem = "It's already requested in Seerr."
+                problem = "⏳ It's already requested in Seerr."
             elif error.status == 403:
                 problem = "⚠️ Seerr refused it: a request limit, or a missing permission."
             elif error.status is None:
@@ -503,7 +509,7 @@ class Bot:
     def search(self, key, season=None, anyway=False):
         self.found.pop(key, None)
         where = f" {season_name(season)}" if season is not None else ""
-        self.show(key, "searching", f"✅ Approved. Searching{where}…")
+        self.show(key, "searching", f"⏳ Approved. Searching{where}…")
         try:
             if season is None:
                 releases = self.film_releases(key)
@@ -517,7 +523,7 @@ class Bot:
         if not releases:
             self.offer_search(
                 key,
-                f"No releases found{' for' + where if where else ''}. It may not be on the tracker "
+                f"⚠️ No releases found{' for' + where if where else ''}. It may not be on the tracker "
                 "yet, or today's searches may be used up.",
                 "🔄 Search again",
             )
@@ -534,7 +540,7 @@ class Bot:
             return None
         movie = movies[0]
         if movie.get("hasFile"):
-            self.show(key, "done", "Already in the library.")
+            self.show(key, "done", "✅ Already in the library.")
             return None
         if self.radarr.call("GET", "/api/v3/queue/details", {"movieId": movie["id"]}):
             self.show(key, "downloading", "⬇️ Already downloading in Radarr.")
@@ -555,7 +561,7 @@ class Bot:
             return None
         series_id, episodes = found
         if episodes["episodeFileCount"] >= episodes["totalEpisodeCount"]:
-            self.offer_search(key, f"{name} is already in the library.")
+            self.offer_search(key, f"✅ {name} is already in the library.")
             return None
         queue = self.sonarr.call("GET", "/api/v3/queue/details", {"seriesId": series_id})
         downloading = sum(item.get("seasonNumber") == season for item in queue)
@@ -622,7 +628,7 @@ class Bot:
         release = releases[index]
         manager = self.manager(key)
         name = f"<i>{html.escape(short(release.get('title') or '', 150))}</i>"
-        self.show(key, "sending", f"Sending to {manager.service}…\n{name}")
+        self.show(key, "sending", f"⏳ Sending to {manager.service}…\n{name}")
         try:
             manager.call(
                 "POST",
@@ -672,7 +678,7 @@ class Bot:
 
     def expired(self, key):
         self.found.pop(key, None)
-        self.offer_search(key, "That list is too old to download from.", "🔄 Search again")
+        self.offer_search(key, "⚠️ That list is too old to download from.", "🔄 Search again")
 
     def unsure(self, key):
         self.found.pop(key, None)
@@ -776,7 +782,7 @@ class Bot:
             if entry["state"] == "new":
                 del self.requests[key]
             elif entry["state"] == "searching":
-                self.offer_search(key, "The search was interrupted.", "🔄 Search again")
+                self.offer_search(key, "⚠️ The search was interrupted.", "🔄 Search again")
             elif entry["state"] == "sending":
                 self.unsure(key)
 
@@ -796,7 +802,7 @@ class Bot:
             return
         self.seerr_down_since = None
         if self.outage_told:
-            self.say("Seerr is back.")
+            self.say("✅ Seerr is back.")
             self.outage_told = False
 
     def step(self, timeout=LONG_POLL):

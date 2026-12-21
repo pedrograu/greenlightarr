@@ -23,8 +23,8 @@ Approve [Seerr](https://github.com/seerr-team/seerr) requests and pick the exact
 
 <sub>Pictures made with the test fakes: the titles, releases and names are made up.</sub>
 
-- **You choose every download.** The bot searches once in Radarr or Sonarr and lists the results. Nothing downloads until you tap one. ⚠️ marks releases outside your Radarr or Sonarr rules.
-- **Request from the chat.** Two buttons stay under the chat: 🔍 Search and ℹ️ Status. Tap Search and type a title. The bot lists what Seerr finds, with the year and whether it's already in the library or requested. Tap one to request it.
+- **You choose every download.** The bot searches once in Radarr or Sonarr and lists the results. Nothing downloads until you tap one. ⭐ marks the one Radarr or Sonarr ranks best, and ⚠️ the ones outside your rules.
+- **Request from the chat.** Two buttons stay under the chat: 🔍 Search and ℹ️ Status. Tap Search and type a title. The bot lists what Seerr finds, with the year and a mark for each: ✅ in the library, 🟡 partly there, ⏳ requested, ➕ can be requested. Tap one to request it.
 - **Films and shows.** Each season has its own search. Whole seasons come first, and you can pick several episodes from one list.
 - **Quiet.** The same message is updated along the way, and changes to ✅ once the title is in your library.
 - **Small and closed.** One Python file with no other packages. It opens no ports and obeys only your Telegram account.
