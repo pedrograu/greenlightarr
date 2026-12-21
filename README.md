@@ -18,7 +18,7 @@ Pick a release:
 ```
 
 - **You choose every download.** The bot searches once in Radarr or Sonarr and lists the results. Nothing downloads until you tap one. ⚠️ marks releases outside your Radarr or Sonarr rules.
-- **Request from the chat.** Send a title, or `/search` and a title. The bot lists what Seerr finds, with the year and whether it's already in the library or requested. Tap one to request it.
+- **Request from the chat.** Two buttons stay under the chat: 🔍 Search and ℹ️ Status. Tap Search and type a title. The bot lists what Seerr finds, with the year and whether it's already in the library or requested. Tap one to request it.
 - **Films and shows.** Each season has its own search. Whole seasons come first, and you can pick several episodes from one list.
 - **Quiet.** The same message is updated along the way, and changes to ✅ once the title is in your library.
 - **Small and closed.** One Python file with no other packages. It opens no ports and obeys only your Telegram account.
@@ -84,7 +84,7 @@ Put that number in `TELEGRAM_OWNER_ID` and run `docker compose up -d` again. Mak
 
 ### 5. Check that it works
 
-1. Send the bot `/start`. It answers "I'm running".
+1. Send the bot `/start`. It answers "I'm running", and the Search and Status buttons appear under the chat.
 2. Request a title in Seerr from an account without auto-approve. The question arrives within about 30 seconds.
 3. Approve it and pick a release. It should appear in your download client.
 

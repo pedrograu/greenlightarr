@@ -27,6 +27,15 @@ ADDRESS = r"https?://[\w.:-]+(/[\w./-]*)?"
 
 PENDING, APPROVED, DECLINED, FAILED, COMPLETED = 1, 2, 3, 4, 5
 
+# Buttons kept under the chat, in place of the phone's keyboard. Each sends its own label.
+SEARCH_BUTTON, STATUS_BUTTON = "🔍 Search", "ℹ️ Status"
+KEYBOARD = {
+    "keyboard": [[{"text": SEARCH_BUTTON}, {"text": STATUS_BUTTON}]],
+    "is_persistent": True,
+    "resize_keyboard": True,
+}
+ASK_TITLE = {"force_reply": True, "input_field_placeholder": "Title of a film or show"}
+
 # What Seerr knows of a title, from its mediaInfo.status.
 IN_LIBRARY = {2: "Requested", 3: "Requested", 4: "Partly in the library", 5: "In the library",
               6: "Blocklisted"}
@@ -199,6 +208,7 @@ class Bot:
         self.requests = store.data["requests"]
         self.found = {}  # request id -> (season or None, releases); Radarr and Sonarr forget them too
         self.matches = None  # the latest titles found in Seerr, with their nonce and message
+        self.asking = False  # Search was tapped, so the next text is a title
         self.seerr_down_since = None
         self.outage_told = False
 
@@ -250,8 +260,10 @@ class Bot:
             return "message is not modified" in error.detail
         return True
 
-    def say(self, text):
-        self.telegram.call("POST", "/sendMessage", body={"chat_id": self.owner, "text": text})
+    def say(self, text, markup=KEYBOARD):
+        """Plain text, which also brings the buttons back under the chat."""
+        body = {"chat_id": self.owner, "text": text, "reply_markup": markup}
+        self.telegram.call("POST", "/sendMessage", body=body)
 
     # Seerr
 
@@ -358,20 +370,19 @@ class Bot:
     # Titles sent to the bot
 
     def read(self, text):
-        """A title, or /search and a title, is looked up. Anything else shows a sign of life."""
+        """Text is a title only right after Search, so nothing is looked up by accident."""
         text = text.strip()
-        query = text
-        if text.startswith("/"):
-            command, _, rest = text.partition(" ")
-            query = rest.strip() if command.split("@")[0] == "/search" else ""
-        if query:
-            self.look_up(query[:100])
-            return
-        waiting = sum(e["state"] == "pending" for e in self.requests.values())
-        self.say(
-            f"I'm running. Requests waiting for you: {waiting}.\n"
-            "Send me a title, such as /search Dune, to request it."
-        )
+        asking, self.asking = self.asking, False
+        if text == SEARCH_BUTTON:
+            self.asking = True
+            self.say("Which title? Send the name of a film or show.", ASK_TITLE)
+        elif text == STATUS_BUTTON or text.startswith("/"):
+            waiting = sum(e["state"] == "pending" for e in self.requests.values())
+            self.say(f"I'm running. Requests waiting for you: {waiting}.")
+        elif asking and text:
+            self.look_up(text[:100])
+        else:
+            self.say(f"Tap {SEARCH_BUTTON} to look up a title.")
 
     def look_up(self, query):
         """Seerr searches TMDB, not the indexers, so this costs nothing."""

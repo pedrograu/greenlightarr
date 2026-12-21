@@ -27,7 +27,7 @@ Each request is an entry in `Store` (`state.json`), keyed by Seerr's request ID.
 
 Search results live only in memory (`Bot.found`), because Radarr and Sonarr forget them too.
 
-A text from the owner is a title to look up in Seerr (`Bot.read`). The titles found live only in memory too (`Bot.matches`), with their own nonce, so only the latest list's buttons work. Tapping one requests it in Seerr, and that list's message becomes the new request's message.
+Two buttons stay under the chat (`KEYBOARD`): Search and Status. Text is a title to look up in Seerr only right after Search (`Bot.read`, `Bot.asking`); anything else points back to the buttons. The titles found live only in memory too (`Bot.matches`), with their own nonce, so only the latest list's buttons work. Tapping one requests it in Seerr, and that list's message becomes the new request's message.
 
 ## Rules to keep
 
