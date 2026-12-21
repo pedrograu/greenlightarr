@@ -138,6 +138,10 @@ python3 -m unittest
 
 The tests use pretend versions of Telegram, Seerr, Radarr and Sonarr, so they need no accounts or keys. [AGENTS.md](AGENTS.md) explains how the code works and the rules it keeps.
 
+## Legal use
+
+Greenlightarr doesn't host, find or share any content. It only passes your choices on to Radarr and Sonarr. Use it only for content you have the right to download, such as works in the public domain or media you own or are licensed to use. You are responsible for following the laws where you live and the rules of the indexers you use.
+
 ## License
 
 [MIT](LICENSE). Not affiliated with Seerr, Radarr, Sonarr or Telegram.
