@@ -120,7 +120,9 @@ class BotTest(unittest.TestCase):
         self.assertEqual([["🔍 Search", "ℹ️ Status"]], [[b["text"] for b in row] for row in keyboard])
         self.send("🔍 Search")
         self.assertIn("Which title?", self.last()["text"])
-        self.assertTrue(self.last()["reply_markup"]["force_reply"])
+        markup = self.last()["reply_markup"]
+        self.assertEqual(keyboard, markup["keyboard"])
+        self.assertEqual("Title of a film or show", markup["input_field_placeholder"])
         self.send("  ER ")
         self.assertEqual(["ER"], self.world.searched)
         self.tap("ER (1994)")

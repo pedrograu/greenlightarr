@@ -34,7 +34,8 @@ KEYBOARD = {
     "is_persistent": True,
     "resize_keyboard": True,
 }
-ASK_TITLE = {"force_reply": True, "input_field_placeholder": "Title of a film or show"}
+# Not force_reply: it would take the buttons' place, and the list of titles can't bring them back.
+ASK_TITLE = {**KEYBOARD, "input_field_placeholder": "Title of a film or show"}
 
 # What Seerr knows of a title, from its mediaInfo.status. Unknown ones can be requested.
 IN_LIBRARY = {2: ("⏳", "Requested"), 3: ("⏳", "Requested"), 4: ("🟡", "Partly in the library"),
