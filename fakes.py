@@ -40,6 +40,18 @@ class World:
         self.titles = {("movie", 693134): {"title": "Dune: Part Two", "releaseDate": "2024-02-27",
                                             "posterPath": "/dune.jpg"},
                        ("tv", 4588): {"name": "ER", "firstAirDate": "1994-09-19"}}
+        self.search_results = [
+            {"id": 693134, "mediaType": "movie", "title": "Dune: Part Two",
+             "releaseDate": "2024-02-27"},
+            {"id": 111, "mediaType": "movie", "title": "Dune", "releaseDate": "1984-12-14",
+             "mediaInfo": {"status": 5}},
+            {"id": 222, "mediaType": "person", "name": "Someone Famous"},
+            {"id": 333, "mediaType": "movie", "title": "Dunes & <Sand>"},
+            {"id": 4588, "mediaType": "tv", "name": "ER", "firstAirDate": "1994-09-19",
+             "mediaInfo": {"status": 4}},
+        ]
+        self.searched = []
+        self.new_request_status = 2
         self.movies = {}
         self.queue = []
         self.releases = [release(n) for n in range(1, 8)]
@@ -124,7 +136,7 @@ class World:
             return 403, {}
         if path.startswith("/api/v3"):
             return self.radarr(method, path, query, body)
-        return self.seerr_api(method, path, query)
+        return self.seerr_api(method, path, query, body)
 
     def telegram(self, name, query, body):
         if name == "/getUpdates":
@@ -144,10 +156,15 @@ class World:
             self.messages[body["message_id"]] = body
         return 200, {"result": True}
 
-    def seerr_api(self, method, path, query):
+    def seerr_api(self, method, path, query, body):
         parts = path.split("/")[3:]
         if parts[0] in ("movie", "tv"):
             return 200, self.titles[(parts[0], int(parts[1]))]
+        if parts[0] == "search":
+            self.searched.append(query["query"])
+            return 200, {"page": 1, "totalPages": 1, "results": self.search_results}
+        if method == "POST" and len(parts) == 1:
+            return self.make_request(body)
         if len(parts) == 1:
             wanted = {"pending": 1, "processing": 2}[query["filter"]]
             return 200, {"results": [r for r in reversed(self.seerr.values()) if r["status"] == wanted]}
@@ -161,6 +178,16 @@ class World:
             if parts[2] == "approve" and request["type"] == "movie" and self.reaches_radarr:
                 self.movies[request["media"]["tmdbId"]] = {"id": 7, "hasFile": False}
         return 200, request
+
+    def make_request(self, body):
+        kind, tmdb = body["mediaType"], body["mediaId"]
+        if any(r["type"] == kind and r["media"]["tmdbId"] == tmdb for r in self.seerr.values()):
+            return 409, {"message": "Request for this media already exists."}
+        number = max(self.seerr, default=0) + 1
+        self.request(number, kind=kind, tmdb=tmdb, status=self.new_request_status)
+        if kind == "movie" and self.new_request_status == 2 and self.reaches_radarr:
+            self.movies[tmdb] = {"id": 7, "hasFile": False}
+        return 201, self.seerr[number]
 
     def add_series(self, files=0, total=10, seasons=(1, 2)):
         self.series = [

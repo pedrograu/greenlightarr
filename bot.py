@@ -19,12 +19,17 @@ LONG_POLL = 25
 ARRIVAL_WAIT = 60
 OUTAGE_ALERT_AFTER = 600
 PAGE_SIZE = 5
+MATCHES = 8
 POSTERS = "https://image.tmdb.org/t/p/w342"
 
 # Radarr and Sonarr can live under a path, such as http://server/radarr.
 ADDRESS = r"https?://[\w.:-]+(/[\w./-]*)?"
 
 PENDING, APPROVED, DECLINED, FAILED, COMPLETED = 1, 2, 3, 4, 5
+
+# What Seerr knows of a title, from its mediaInfo.status.
+IN_LIBRARY = {2: "Requested", 3: "Requested", 4: "Partly in the library", 5: "In the library",
+              6: "Blocklisted"}
 
 
 def log(message):
@@ -53,7 +58,9 @@ class Api:
         self.service, self.base, self.headers = service, base.rstrip("/"), headers or {}
 
     def call(self, method, path, query=None, body=None, timeout=20):
-        url = self.base + path + ("?" + urllib.parse.urlencode(query) if query else "")
+        # Every special character escaped, as Seerr's own pages send a search.
+        encoded = urllib.parse.urlencode(query, quote_via=urllib.parse.quote) if query else ""
+        url = self.base + path + ("?" + encoded if encoded else "")
         data = None if body is None else json.dumps(body).encode()
         try:
             request = urllib.request.Request(
@@ -97,6 +104,20 @@ def gigabytes(size):
 
 def quality_name(release):
     return ((release.get("quality") or {}).get("quality") or {}).get("name") or "Unknown quality"
+
+
+def match_name(result):
+    name = result.get("title") or result.get("name") or "Untitled"
+    year = (result.get("releaseDate") or result.get("firstAirDate") or "")[:4]
+    return f"{name} ({year})" if year else name
+
+
+def requestable(result):
+    """A show can still be requested while some of its seasons are missing."""
+    status = (result.get("mediaInfo") or {}).get("status")
+    if result["mediaType"] == "tv":
+        return status not in (5, 6)
+    return status not in (2, 3, 4, 5, 6)
 
 
 def poster_preview(poster):
@@ -177,6 +198,7 @@ class Bot:
         self.owner, self.store, self.sleep = owner, store, sleep
         self.requests = store.data["requests"]
         self.found = {}  # request id -> (season or None, releases); Radarr and Sonarr forget them too
+        self.matches = None  # the latest titles found in Seerr, with their nonce and message
         self.seerr_down_since = None
         self.outage_told = False
 
@@ -240,7 +262,8 @@ class Bot:
 
         if not self.store.data["baseline"]:
             for request in approved:
-                self.requests[str(request["id"])] = {"title": "", "state": "done"}
+                # setdefault: a title requested from Telegram may already be here.
+                self.requests.setdefault(str(request["id"]), {"title": "", "state": "done"})
             self.store.data["baseline"] = True
             self.store.save()
 
@@ -331,6 +354,111 @@ class Bot:
             self.show(key, "done", "Approved, but Seerr couldn't pass it on. Open Seerr to retry.")
         elif status == APPROVED:
             self.offer_search(key, "✅ Approved in Seerr.")
+
+    # Titles sent to the bot
+
+    def read(self, text):
+        """A title, or /search and a title, is looked up. Anything else shows a sign of life."""
+        text = text.strip()
+        query = text
+        if text.startswith("/"):
+            command, _, rest = text.partition(" ")
+            query = rest.strip() if command.split("@")[0] == "/search" else ""
+        if query:
+            self.look_up(query[:100])
+            return
+        waiting = sum(e["state"] == "pending" for e in self.requests.values())
+        self.say(
+            f"I'm running. Requests waiting for you: {waiting}.\n"
+            "Send me a title, such as /search Dune, to request it."
+        )
+
+    def look_up(self, query):
+        """Seerr searches TMDB, not the indexers, so this costs nothing."""
+        try:
+            found = self.seerr.call("GET", "/api/v1/search", {"query": query, "page": 1})
+        except ApiError as error:
+            self.say(f"⚠️ The search in Seerr didn't work ({error}).")
+            return
+        results = [
+            r for r in (found or {}).get("results") or [] if r.get("mediaType") in ("movie", "tv")
+        ][:MATCHES]
+        if not results:
+            self.say(f"Nothing in Seerr matches “{query}”.")
+            return
+        nonce = secrets.token_hex(4)
+        lines, buttons = [f"Found in Seerr for “{html.escape(query)}”:"], []
+        for number, result in enumerate(results, 1):
+            icon = "🎬" if result["mediaType"] == "movie" else "📺"
+            name = match_name(result)
+            note = IN_LIBRARY.get((result.get("mediaInfo") or {}).get("status"))
+            lines.append(
+                f"<b>{number}.</b> {icon} {html.escape(name)}" + (f" · {note}" if note else "")
+            )
+            if requestable(result):
+                data = f"pick:matches:{nonce}:{number - 1}"
+                buttons.append([{"text": f"{number} · {short(name, 40)}", "callback_data": data}])
+        if not buttons:
+            lines.append("\nNothing here can be requested.")
+        sent = self.telegram.call("POST", "/sendMessage", body={
+            "chat_id": self.owner,
+            "text": "\n".join(lines),
+            "parse_mode": "HTML",
+            "link_preview_options": {"is_disabled": True},
+            "reply_markup": {"inline_keyboard": buttons},
+        })
+        self.matches = {
+            "nonce": nonce,
+            "message_id": sent["result"]["message_id"],
+            "results": [
+                {"type": r["mediaType"], "tmdb": r["id"], "name": match_name(r)} for r in results
+            ],
+        }
+
+    def pick(self, index):
+        """Request the title in Seerr. The list then becomes that request's message."""
+        match, message_id = self.matches["results"][index], self.matches["message_id"]
+        self.matches = None  # so a second tap on the list does nothing
+        body = {"mediaType": match["type"], "mediaId": int(match["tmdb"])}
+        if match["type"] == "tv":
+            body["seasons"] = "all"
+        try:
+            request = self.seerr.call("POST", "/api/v1/request", body=body)
+        except ApiError as error:
+            if error.status == 409:
+                problem = "It's already requested in Seerr."
+            elif error.status == 403:
+                problem = "⚠️ Seerr refused it: a request limit, or a missing permission."
+            elif error.status is None:
+                problem = "⚠️ Seerr didn't answer. If the request went through, it shows up here soon."
+            else:
+                problem = f"⚠️ The request didn't work ({error}). Send the title again to retry."
+            self.tell_match(message_id, match, problem)
+            return
+        if not isinstance(request, dict) or "id" not in request:
+            # Seerr answers like this when every season is already requested.
+            self.tell_match(message_id, match, "Nothing left to request in Seerr.")
+            return
+        request.setdefault("type", match["type"])
+        request["media"] = {"tmdbId": match["tmdb"], **(request.get("media") or {})}
+        key = self.add(request)
+        self.requests[key]["message_id"] = message_id
+        log(f"Request {key}: made from Telegram")
+        if request.get("status") == PENDING:
+            self.ask(key, request)
+        else:
+            self.offer_search(key, "✅ Requested.")
+
+    def tell_match(self, message_id, match, text):
+        message = {
+            "chat_id": self.owner,
+            "text": f"<b>{html.escape(match['name'])}</b>\n{text}",
+            "parse_mode": "HTML",
+            "link_preview_options": {"is_disabled": True},
+            "reply_markup": {"inline_keyboard": []},
+        }
+        if not self.edit(message_id, message):
+            self.telegram.call("POST", "/sendMessage", body=message)
 
     # Buttons
 
@@ -593,13 +721,15 @@ class Bot:
         if "callback_query" in update:
             self.tap(source)
         elif (source.get("chat") or {}).get("id") == self.owner:
-            waiting = sum(e["state"] == "pending" for e in self.requests.values())
-            self.say(f"I'm running. Requests waiting for you: {waiting}.")
+            self.read(source.get("text") or "")
 
     def tap(self, callback):
         action, key, nonce, *extra = (callback.get("data") or "").split(":") + [""] * 2
-        entry = self.requests.get(key)
-        current = bool(entry) and bool(nonce) and entry.get("nonce") == nonce
+        if action == "pick":
+            current = bool(self.matches) and bool(nonce) and self.matches["nonce"] == nonce
+        else:
+            entry = self.requests.get(key)
+            current = bool(entry) and bool(nonce) and entry.get("nonce") == nonce
         answer = {"callback_query_id": callback["id"]}
         if not current:
             answer["text"] = "That button is out of date."
@@ -609,7 +739,9 @@ class Bot:
             log(f"Tap not acknowledged ({error})")
         if not current:
             return
-        if action == "get":
+        if action == "pick":
+            self.pick(int(extra[0]))
+        elif action == "get":
             self.get(key, int(extra[0]))
         elif action == "more":
             self.choose(key, int(extra[0]))

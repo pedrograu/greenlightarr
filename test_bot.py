@@ -52,6 +52,11 @@ class BotTest(unittest.TestCase):
     def buttons(self):
         return [b["text"] for row in self.last()["reply_markup"]["inline_keyboard"] for b in row]
 
+    def send(self, text, sender=OWNER):
+        self.world.add_update({"message": {"from": {"id": sender}, "chat": {"id": sender},
+                                           "text": text}})
+        self.bot.step(0)
+
     def request_and_approve(self):
         self.world.request(1)
         self.bot.check_seerr()
@@ -76,6 +81,88 @@ class BotTest(unittest.TestCase):
         self.assertIn("Downloading", self.last()["text"])
         self.assertEqual([], self.buttons())
         self.assertEqual(1, len(self.world.messages))
+
+    def test_film_found_by_title_then_requested(self):
+        self.send("dune")
+        self.assertEqual(["dune"], self.world.searched)
+        text = self.last()["text"]
+        self.assertIn("1.</b> 🎬 Dune: Part Two (2024)", text)
+        self.assertIn("Dune (1984) · In the library", text)
+        self.assertNotIn("Someone Famous", text)
+        self.assertIn("Dunes &amp; &lt;Sand&gt;\n", text)
+        self.assertIn("📺 ER (1994) · Partly in the library", text)
+        self.assertEqual(
+            ["1 · Dune: Part Two (2024)", "3 · Dunes & <Sand>", "4 · ER (1994)"], self.buttons()
+        )
+        self.assertEqual({}, self.world.seerr)
+
+        self.tap("Dune: Part Two")
+        request = self.world.seerr[1]
+        self.assertEqual(("movie", 693134), (request["type"], request["media"]["tmdbId"]))
+        self.assertEqual(1, len(self.world.messages))
+        self.assertIn("<b>Dune: Part Two (2024)</b>\n✅ Requested.", self.last()["text"])
+        self.assertEqual(0, self.world.count(*SEARCH))
+
+        self.bot.check_seerr()
+        self.assertEqual(1, len(self.world.messages))
+        self.tap("Find releases")
+        self.assertEqual(1, self.world.count(*SEARCH))
+        self.assertIn("Pick a release", self.last()["text"])
+
+    def test_show_found_by_search_command(self):
+        self.send("/search  ER ")
+        self.assertEqual(["ER"], self.world.searched)
+        self.tap("ER (1994)")
+        self.assertEqual("tv", self.world.seerr[1]["type"])
+        self.assertEqual(["🔍 Season 1", "🔍 Season 2"], self.buttons())
+        self.assertEqual(0, self.world.count("GET", "/api/v3/release"))
+
+    def test_title_that_needs_approval(self):
+        self.world.new_request_status = 1
+        self.send("dune")
+        self.tap("Dune: Part Two")
+        self.assertEqual(["✅ Approve", "❌ Reject"], self.buttons())
+        self.tap("Approve")
+        self.assertEqual(2, self.world.seerr[1]["status"])
+
+    def test_title_already_requested(self):
+        self.world.request(5)
+        self.send("dune")
+        self.tap("Dune: Part Two")
+        self.assertIn("already requested", self.last()["text"])
+        self.assertEqual([], self.buttons())
+        self.assertEqual([5], list(self.world.seerr))
+
+    def test_only_the_latest_list_of_titles_works(self):
+        self.send("dune")
+        self.send("dune")
+        first, second = (self.world.messages[n]["reply_markup"]["inline_keyboard"][0][0]
+                         ["callback_data"] for n in (1, 2))
+        self.world.send_data(first)
+        self.bot.step(0)
+        self.assertEqual({}, self.world.seerr)
+        self.world.send_data(second)
+        self.world.send_data(second)
+        self.bot.step(0)
+        self.assertEqual([1], list(self.world.seerr))
+
+    def test_nothing_found_or_seerr_down(self):
+        self.world.search_results = [{"id": 1, "mediaType": "person", "name": "Someone"}]
+        self.send("nobody")
+        self.assertEqual("Nothing in Seerr matches “nobody”.", self.last()["text"])
+        self.world.fail[("GET", "/api/v1/search")] = (500, {})
+        self.send("dune")
+        self.assertIn("didn't work (Seerr: error 500)", self.last()["text"])
+
+    def test_title_is_sent_safely(self):
+        self.send("Amélie & co + 100% /x?y")
+        self.assertEqual(["Amélie & co + 100% /x?y"], self.world.searched)
+
+    def test_other_messages_show_a_sign_of_life(self):
+        for text in ("/start", "/search", ""):
+            self.send(text)
+            self.assertIn("I'm running", self.last()["text"])
+        self.assertEqual([], self.world.searched)
 
     def test_poster_stays_above_the_text(self):
         self.request_and_approve()
@@ -111,6 +198,7 @@ class BotTest(unittest.TestCase):
         self.bot.step(0)
         self.assertEqual(1, self.world.seerr[1]["status"])
         self.assertEqual(1, len(self.world.messages))
+        self.assertEqual([], self.world.searched)
 
     def test_double_tap_acts_once(self):
         self.world.request(1)
