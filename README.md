@@ -4,16 +4,20 @@ Approve [Seerr](https://github.com/seerr-team/seerr) requests and pick the exact
 
 <table>
 <tr>
-<td><img src="docs/request.png" width="195" alt="A request arrives with Approve and Reject buttons"></td>
-<td><img src="docs/releases.png" width="195" alt="After Approve, a list of releases to pick from"></td>
-<td><img src="docs/search.png" width="195" alt="Search and Status buttons, and the titles Seerr found"></td>
-<td><img src="docs/show.png" width="195" alt="A show, with a search button per season"></td>
+<th>A request arrives</th>
+<th>Approve, then pick a release</th>
 </tr>
 <tr>
-<td align="center">A request arrives</td>
-<td align="center">Pick a release</td>
-<td align="center">Request from the chat</td>
-<td align="center">Shows, season by season</td>
+<td valign="top"><img src="docs/request.png" width="360" alt="A request arrives with Approve and Reject buttons"></td>
+<td valign="top"><img src="docs/releases.png" width="360" alt="After Approve, a list of releases to pick from"></td>
+</tr>
+<tr>
+<th>Request a title from the chat</th>
+<th>Shows, season by season</th>
+</tr>
+<tr>
+<td valign="top"><img src="docs/search.png" width="360" alt="Search and Status buttons, and the titles Seerr found"></td>
+<td valign="top"><img src="docs/show.png" width="360" alt="A show, with a search button per season"></td>
 </tr>
 </table>
 
