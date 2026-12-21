@@ -2,20 +2,22 @@
 
 Approve [Seerr](https://github.com/seerr-team/seerr) requests and pick the exact release to download, all in one Telegram chat.
 
-```
-Dune: Part Two (2024)
-Requested by Ana.
-[ ✅ Approve ]  [ ❌ Reject ]
+<table>
+<tr>
+<td><img src="docs/request.png" width="195" alt="A request arrives with Approve and Reject buttons"></td>
+<td><img src="docs/releases.png" width="195" alt="After Approve, a list of releases to pick from"></td>
+<td><img src="docs/search.png" width="195" alt="Search and Status buttons, and the titles Seerr found"></td>
+<td><img src="docs/show.png" width="195" alt="A show, with a search button per season"></td>
+</tr>
+<tr>
+<td align="center">A request arrives</td>
+<td align="center">Pick a release</td>
+<td align="center">Request from the chat</td>
+<td align="center">Shows, season by season</td>
+</tr>
+</table>
 
-      after Approve:
-
-Pick a release:
-1. WEBDL-2160p · Spanish, English · 24.0 GB · 41 seeders
-2. WEBDL-1080p · Spanish, English · 9.0 GB · 86 seeders
-[ 1 · WEBDL-2160p · 24.0 GB ]
-[ 2 · WEBDL-1080p · 9.0 GB ]
-[ None of these ]
-```
+<sub>Pictures made with the test fakes: the titles, releases and names are made up.</sub>
 
 - **You choose every download.** The bot searches once in Radarr or Sonarr and lists the results. Nothing downloads until you tap one. ⚠️ marks releases outside your Radarr or Sonarr rules.
 - **Request from the chat.** Two buttons stay under the chat: 🔍 Search and ℹ️ Status. Tap Search and type a title. The bot lists what Seerr finds, with the year and whether it's already in the library or requested. Tap one to request it.
