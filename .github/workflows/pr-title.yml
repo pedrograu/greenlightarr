@@ -1,0 +1,38 @@
+name: PR title
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  conventional-commit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check for Conventional Commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: ${{ github.event.pull_request.title }}
+          COMMITS: ${{ github.event.pull_request.commits }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          format='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9-]+\))?!?: [^[:space:]]'
+          check() {
+            if [[ ! "$2" =~ $format ]]; then
+              echo "::error::$1 must look like \"type(scope): description\" (AGENTS.md, Commit messages)."
+              exit 1
+            fi
+          }
+          check "The PR title" "$TITLE"
+          # GitHub names the squash commit after a PR's only commit, not after the PR.
+          if [[ "$COMMITS" == 1 ]]; then
+            message=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA" --jq .commit.message)
+            check "The PR's only commit" "${message%%$'\n'*}"
+          fi
