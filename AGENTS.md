@@ -8,6 +8,7 @@ Greenlightarr is a Telegram bot that approves Seerr requests and lets one owner 
 - `fakes.py`: `World`, a local HTTP server that imitates Telegram, Seerr, Radarr and Sonarr.
 - `test_bot.py`: tests that drive the bot through `World`. Run `python3 -m unittest` (a few seconds, no network).
 - `Dockerfile`, `compose.yaml`, `.env.example`: how people run it. A new setting goes in `main()`, `.env.example` and the README table.
+- `.github/workflows/pr-title.yml`: checks that PR titles follow Conventional Commits.
 
 ## How it works
 
@@ -47,3 +48,13 @@ Two buttons stay under the chat (`KEYBOARD`): Search and Status. Text is a title
 - Plain English in messages, names and comments. Comments say why, not what.
 - A change in behaviour comes with a test that goes through `World`, checking what the owner sees and what was sent.
 - Examples use made-up data. Never add real addresses, keys, Telegram IDs or names.
+
+## Commit messages
+
+Use [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/): `type(scope): description`, e.g. `feat(search): mark titles already in the library`.
+
+- Types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`. `feat` and `fix` are for what users notice; `style` is code formatting, not looks.
+- The scope is optional: one lowercase word for the area, such as `telegram`, `seerr`, `radarr`, `sonarr`, `requests`, `search`, `releases`, `downloads`, `status`, `store`, `config` or `docker`.
+- The description says in plain words what changes, starting with a lowercase imperative verb and without a full stop.
+- A breaking change, such as a renamed setting, has `!` before the colon or a `BREAKING CHANGE: ...` footer.
+- PRs are squash-merged, so their titles follow this too, and so does the commit of a PR that has only one. `.github/workflows/pr-title.yml` checks both.
