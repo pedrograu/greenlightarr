@@ -29,7 +29,7 @@ Approve [Seerr](https://github.com/seerr-team/seerr) requests and pick the exact
 - **Nothing gets forgotten.** Tap 🔔 Remind me on a title that isn't out yet, and the bot writes again when it's worth a look: a week after a film's digital release, or two days after each episode airs. With no date, it checks every day and asks you now and then whether to keep waiting. If it's already out but you found no good release, pick 3 days, a week or a month. Reminders never search by themselves, and ℹ️ Status lists what's waiting.
 - **Films and shows.** Each season has its own search. Whole seasons come first, and you can pick several episodes from one list.
 - **Quiet.** The same message is updated along the way, and changes to ✅ once the title is in your library.
-- **Small and closed.** One Python file with no other packages. It opens no ports and obeys only your Telegram account.
+- **Small and closed.** A few short Python files with no other packages. It opens no ports and obeys only your Telegram account.
 
 ## What you need
 
@@ -124,7 +124,7 @@ Put that number in `TELEGRAM_OWNER_ID` and run `docker compose up -d` again. Mak
 
 ```bash
 set -a; . ./.env; set +a
-STATE_FILE=./state.json python3 bot.py
+STATE_FILE=./state.json python3 -m greenlightarr
 ```
 
 ## Update
