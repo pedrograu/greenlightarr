@@ -1,0 +1,231 @@
+"""Reminders for titles that aren't out yet, and for new episodes."""
+
+import time
+from datetime import timedelta
+
+from . import clock
+from .api import ApiError, log
+from .chat import short
+from .clock import in_days, today
+from .dates import day_name, episode_names, film_days, has_ended, read_date, since
+from .downloads import LIST_LIFE
+
+# In days.
+AFTER_DIGITAL = 7  # the date is the first in any country, and good releases take a few days
+AFTER_EPISODE = 2
+AFTER_CINEMAS = 60  # when to ask about a film that still has no digital date
+ASK_AGAIN = 30
+LATER = [("3 days", 3), ("1 week", 7), ("1 month", 30)]
+
+REMIND_HOUR = 9  # no reminders at night
+
+
+class Reminders:
+    def __init__(self, seerr, chat, requests, downloads, store):
+        self.seerr, self.chat, self.store = seerr, chat, store
+        self.requests, self.downloads = requests, downloads
+        self.entries = store.data["requests"]
+        self.retry = {}  # request id -> when to check its dates again after an error
+
+    def remind(self, key, delay=AFTER_DIGITAL):
+        """Wait for the title's dates, or let the owner say when if they are of no more help."""
+        self.downloads.found.pop(key, None)
+        entry = self.entries[key]
+        wait = {"approved": self.requests.approved(entry), "delay": delay}
+        # What aired before this is out already.
+        follow = {"told": in_days(-AFTER_EPISODE).isoformat()} if entry["type"] == "tv" else None
+        try:
+            step, text = self.plan(key, wait, follow)
+        except ApiError as error:
+            self.requests.go_back(key, f"⚠️ I couldn't check the dates ({error}). Try again.")
+            return
+        if step != "wait":
+            self.offer_times(key)
+            return
+        if follow:
+            entry["follow"] = follow
+            if wait["approved"]:
+                self.requests.offer_seasons(key, f"🔔 {text}")
+                return
+        entry["wait"] = wait
+        self.requests.show_wait(key)
+
+    def plan(self, key, wait, follow):
+        """What to do today, and the text for it: "wait", "remind", "ask" or "over".
+
+        Only asks Seerr, which gets the dates from TMDB, so it never costs a search."""
+        entry = self.entries[key]
+        details = self.seerr.call("GET", f"/api/v1/{entry['type']}/{int(entry['tmdb'])}")
+        if follow:
+            step, text, note = self.plan_show(entry, details, wait, follow)
+            follow["note"] = note
+        else:
+            step, text, note = self.plan_film(details, wait)
+        wait.update(text=text, note=note)
+        return step, text
+
+    def plan_film(self, details, wait):
+        digital, cinemas = film_days(details)
+        wait["digital"] = digital.isoformat() if digital else None
+        if digital:
+            due = digital + timedelta(days=wait["delay"])
+            if due <= today():
+                return "remind", f"Out on digital {since(digital)}.", ""
+            text = f"On digital {since(digital)}. I'll remind you on {day_name(due)}."
+            return "wait", text, day_name(due)
+        return self.plan_question(wait, "digital date", cinemas)
+
+    def plan_show(self, entry, details, wait, follow):
+        episodes, unknown = self.episodes(entry, details)
+        told, out = read_date(follow["told"]), in_days(-AFTER_EPISODE)
+        aired = [e for e in episodes if told < e[0] <= out]
+        coming = [e for e in episodes if e[0] > out]
+        latest = max((e[0] for e in episodes), default=None)
+        # TMDB may list the next episode late, so a season isn't over as soon as its list is.
+        fresh = "note" in follow and latest and latest > in_days(-ASK_AGAIN)
+        follow["over"] = not coming and (has_ended(details) or not (unknown or fresh))
+        if aired:
+            follow["told"] = out.isoformat()
+            return "remind", f"Aired: {episode_names(aired)}.", "no date yet"
+        if coming:
+            first = min(coming)[0]
+            names = episode_names([e for e in coming if e[0] == first])
+            due = day_name(first + timedelta(days=AFTER_EPISODE))
+            text = (f"I'll remind you {AFTER_EPISODE} days after each episode airs. "
+                    f"Next: {names}, on {due}.")
+            return "wait", text, f"{names}, {due}"
+        if follow["over"]:
+            return "over", "Every episode has aired.", ""
+        if wait["approved"]:
+            return "wait", "No dates yet for new episodes. I check every day.", "no date yet"
+        return self.plan_question(wait, "date for new episodes")
+
+    def plan_question(self, wait, missing, cinemas=None):
+        """Without a date, ask from time to time, as TMDB may never get one."""
+        days = [read_date(wait.get("ask")), cinemas and cinemas + timedelta(days=AFTER_CINEMAS)]
+        ask = max(filter(None, days), default=None)
+        if not wait.get("ask") and (not ask or ask <= today()):
+            ask = in_days(ASK_AGAIN)
+        wait["ask"] = ask.isoformat()
+        if ask <= today():
+            return "ask", f"Still no {missing}. Keep waiting?", ""
+        text = (f"No {missing} yet. I check every day, and I'll ask you on {day_name(ask)} "
+                "if there's still none.")
+        return "wait", text, f"no date yet, I'll ask on {day_name(ask)}"
+
+    def episodes(self, entry, details):
+        """(day, season, number) of each episode that matters, and whether some have no date."""
+        listed = {s.get("seasonNumber") for s in details.get("seasons") or []}
+        current = (details.get("lastEpisodeToAir") or {}).get("seasonNumber") or 0
+        found, unknown = [], False
+        for season in [s for s in entry["seasons"] if s] or entry["seasons"]:
+            if season and season < current:
+                continue  # it aired whole, so there's no need to ask Seerr for it
+            if season not in listed:
+                unknown = True
+                continue
+            path = f"/api/v1/tv/{int(entry['tmdb'])}/season/{int(season)}"
+            episodes = self.seerr.call("GET", path).get("episodes") or []
+            days = [(read_date(e.get("airDate")), season, e["episodeNumber"]) for e in episodes]
+            found += [e for e in days if e[0]]
+            unknown = unknown or not days or any(not e[0] for e in days)
+        return found, unknown
+
+    def offer_times(self, key):
+        entry = self.entries[key]
+        digital = read_date((entry.get("wait") or {}).get("digital"))
+        delays = [("On release day", 0), ("3 days after", 3), ("1 week after", 7)]
+        buttons = [
+            (label, "delay", days) for label, days in delays
+            if digital and digital + timedelta(days=days) > today()
+        ]
+        text = f"On digital {since(digital)}. When do I remind you?" if buttons else (
+            "When do I remind you?" if entry["state"] == "waiting"
+            else "It's already out, so no date to wait for. When do I remind you?"
+        )
+        buttons = buttons or [(label, "snooze", days) for label, days in LATER]
+        state = entry["state"] if entry["state"] in ("pending", "waiting") else "approved"
+        self.chat.show(key, state, f"🔔 {text}", [*buttons, ("Back", "back")])
+
+    def snooze(self, key, days):
+        entry = self.entries[key]
+        day = in_days(days)
+        entry["wait"] = {
+            "approved": self.requests.approved(entry), "snooze": day.isoformat(),
+            "text": f"I'll remind you on {day_name(day)}.", "note": day_name(day),
+        }
+        entry.pop("follow", None)  # the owner's own date replaces the episodes'
+        self.requests.show_wait(key)
+
+    def unfollow(self, key):
+        self.entries[key].pop("follow", None)
+        self.requests.offer_seasons(key, "🔕 No more reminders.")
+
+    def waiting_list(self):
+        lines = []
+        for entry in self.entries.values():
+            note = (entry.get("wait") or entry.get("follow") or {}).get("note")
+            if note:
+                lines.append(f"• {short(entry['title'], 80)}: {note}")
+        more = [f"…and {len(lines) - 20} more"] if len(lines) > 20 else []
+        return ["", "🔔 Waiting for later", *lines[:20], *more] if lines else []
+
+    def check(self):
+        """Once a day for each title that waits."""
+        if clock.now().hour < REMIND_HOUR:
+            return
+        for key, entry in list(self.entries.items()):
+            if not (entry.get("wait") or entry.get("follow")):
+                continue
+            if entry.get("checked") == today().isoformat():
+                continue
+            if time.monotonic() < self.retry.get(key, 0):
+                continue
+            listed = self.downloads.listed
+            if key in self.downloads.found and time.monotonic() < listed[key] + LIST_LIFE:
+                continue  # the owner is picking a release
+            try:
+                self.check_one(key)
+            except ApiError as error:
+                log(f"Request {key}: dates not checked, will retry ({error})")
+                self.retry[key] = time.monotonic() + 3600
+                continue
+            entry["checked"] = today().isoformat()
+            self.store.save()
+
+    def check_one(self, key):
+        entry = self.entries[key]
+        waiting, follow = entry.get("wait"), entry.get("follow")
+        if waiting and waiting.get("snooze"):
+            if read_date(waiting["snooze"]) <= today():
+                self.send_reminder(key, "You asked me to remind you about this.")
+            return
+        before = waiting and waiting["text"]
+        wait = waiting or {"approved": self.requests.approved(entry)}
+        step, text = self.plan(key, wait, follow)
+        if follow and follow["over"]:
+            entry.pop("follow")
+        if step == "remind" or waiting and step in ("ask", "over"):
+            later = "🔔 Keep waiting" if step == "ask" else "🔔 Remind me later"
+            self.send_reminder(key, text, later)
+        elif waiting and text != before:
+            self.requests.show_wait(key)
+
+    def send_reminder(self, key, text, later="🔔 Remind me later"):
+        """A new message, as Telegram doesn't notify about edited ones."""
+        entry = self.entries[key]
+        approved = self.requests.approved(entry)
+        self.downloads.found.pop(key, None)
+        if entry.get("message_id"):
+            try:
+                self.chat.remove_buttons(entry["message_id"])
+            except ApiError as error:
+                log(f"Request {key}: old buttons not removed ({error})")  # they do nothing anyway
+        entry.update(message_id=None, photo=False)
+        log(f"Request {key}: reminder")
+        if approved:
+            self.requests.offer_search(key, f"🔔 {text}")
+            return
+        who = f"\n⏳ Requested by {entry['who']}." if entry.get("who") else ""
+        entry.update(question=f"🔔 {text}{who}", later=later)
+        self.requests.show_question(key)

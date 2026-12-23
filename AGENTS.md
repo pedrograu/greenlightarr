@@ -4,10 +4,23 @@ Greenlightarr is a Telegram bot that approves Seerr requests and lets one owner 
 
 ## Files
 
-- `bot.py`: the whole program.
-- `fakes.py`: `World`, a local HTTP server that imitates Telegram, Seerr, Radarr and Sonarr.
-- `test_bot.py`: tests that drive the bot through `World`. Run `python3 -m unittest` (a few seconds, no network).
-- `Dockerfile`, `compose.yaml`, `.env.example`: how people run it. A new setting goes in `main()`, `.env.example` and the README table.
+The program is the `greenlightarr` package. Run it with `python3 -m greenlightarr`.
+
+- `__main__.py`: reads the settings and starts the bot.
+- `bot.py`: `Bot`, with the main loop, recovery after a restart, and where each tap or text goes.
+- `requests.py`: `Requests`, with new requests, approving and rejecting, and the messages that offer what to do next.
+- `lookup.py`: `Lookup`, for titles found in Seerr from the chat.
+- `downloads.py`: `Downloads`, which searches, sends the release picked and watches it arrive.
+- `reminders.py`: `Reminders`, for titles that wait.
+- `chat.py`: `Chat`, the only place that sends or edits messages.
+- `dates.py`, `releases.py`: functions that read and describe what the services return. They call nothing.
+- `api.py`, `store.py`, `clock.py`: HTTP calls and the log, `state.json`, and the date.
+
+`Bot` builds the others and hands each one what it needs. They only use those before them in this order: `Chat`, `Requests`, `Downloads`, `Reminders`. `Lookup` uses `Chat` and `Requests`.
+
+`tests/` drives the bot through `World` (`fakes.py`), a local HTTP server that imitates Telegram, Seerr, Radarr and Sonarr. `common.py` has what the tests share. Run `python3 -m unittest` (a few seconds, no network).
+
+- `Dockerfile`, `compose.yaml`, `.env.example`: how people run it. A new setting goes in `main()` in `__main__.py`, `.env.example` and the README table.
 - `.github/workflows/pr-title.yml`: checks that PR titles follow Conventional Commits.
 
 ## How it works
@@ -27,11 +40,11 @@ Each request is an entry in `Store` (`state.json`), keyed by Seerr's request ID.
 | `downloading` | A film was sent, and is watched until it's in the library |
 | `done` | Nothing left to do |
 
-Search results live only in memory (`Bot.found`), because Radarr and Sonarr forget them too.
+Search results live only in memory (`Downloads.found`), because Radarr and Sonarr forget them too.
 
-`Bot.check_reminders` looks once a day, from `REMIND_HOUR`, at each title that waits. `plan` gets the dates from Seerr (never the indexers) and decides whether to remind, ask or keep waiting. A show with reminders has `follow`, which outlives approval: `told` is the last air day already covered. A reminder is a new message, because Telegram doesn't notify about edits. Tests move the clock by replacing `bot.now`.
+`Reminders.check` looks once a day, from `REMIND_HOUR`, at each title that waits. `plan` gets the dates from Seerr (never the indexers) and decides whether to remind, ask or keep waiting. A show with reminders has `follow`, which outlives approval: `told` is the last air day already covered. A reminder is a new message, because Telegram doesn't notify about edits. Tests move the clock by replacing `clock.now`, so call it through the module.
 
-Two buttons stay under the chat (`KEYBOARD`): Search and Status. Text is a title to look up in Seerr only right after Search (`Bot.read`, `Bot.asking`); anything else points back to the buttons. The titles found live only in memory too (`Bot.matches`), with their own nonce, so only the latest list's buttons work. Tapping one requests it in Seerr, and that list's message becomes the new request's message.
+Two buttons stay under the chat (`KEYBOARD`): Search and Status. Text is a title to look up in Seerr only right after Search (`Bot.read`, `Bot.asking`); anything else points back to the buttons. The titles found live only in memory too (`Lookup.matches`), with their own nonce, so only the latest list's buttons work. Tapping one requests it in Seerr, and that list's message becomes the new request's message.
 
 ## Rules to keep
 
@@ -47,7 +60,7 @@ Two buttons stay under the chat (`KEYBOARD`): Search and Status. Text is a title
 
 ## Style
 
-- Standard library only, in one file.
+- Standard library only. A new file is for a new area, not for a few helpers.
 - Plain English in messages, names and comments. Comments say why, not what.
 - A change in behaviour comes with a test that goes through `World`, checking what the owner sees and what was sent.
 - Examples use made-up data. Never add real addresses, keys, Telegram IDs or names.
