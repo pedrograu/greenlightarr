@@ -26,6 +26,7 @@ Approve [Seerr](https://github.com/seerr-team/seerr) requests and pick the exact
 - **You choose every download.** The bot searches once in Radarr or Sonarr and lists the results. Nothing downloads until you tap one. ⭐ marks the one Radarr or Sonarr ranks best, and ⚠️ the ones outside your rules.
 - **Request from the chat.** Two buttons stay under the chat: 🔍 Search and ℹ️ Status. Tap Search and type a title. The bot lists what Seerr finds, with the year and a mark for each: ✅ in the library, 🟡 partly there, ⏳ requested, ➕ can be requested. Tap one to request it.
 - **Know if it's out yet.** Each request shows the film's first digital release date in any country, or when the requested seasons air. 🔜 marks a film that isn't on digital yet. The dates come from TMDB through Seerr, and some are missing.
+- **Nothing gets forgotten.** Tap 🔔 Remind me on a title that isn't out yet, and the bot writes again when it's worth a look: a week after a film's digital release, or two days after each episode airs. With no date, it checks every day and asks you now and then whether to keep waiting. If it's already out but you found no good release, pick 3 days, a week or a month. Reminders never search by themselves, and ℹ️ Status lists what's waiting.
 - **Films and shows.** Each season has its own search. Whole seasons come first, and you can pick several episodes from one list.
 - **Quiet.** The same message is updated along the way, and changes to ✅ once the title is in your library.
 - **Small and closed.** One Python file with no other packages. It opens no ports and obeys only your Telegram account.
@@ -103,6 +104,8 @@ Put that number in `TELEGRAM_OWNER_ID` and run `docker compose up -d` again. Mak
 - Looking up a title searches Seerr, not your indexers, so it doesn't count towards their limits.
 - Radarr and Sonarr forget a search after about 30 minutes. A tap on an older list downloads nothing and offers a new search.
 - Each search and download counts towards your indexer's limits.
+- A request you haven't approved stays pending in Seerr while it waits for a reminder.
+- Reminders arrive from 9:00 in the container's time zone, which is UTC unless you set `TZ` in `.env`, such as `TZ=Europe/London`.
 - The bot remembers its messages in `state.json`, in the `data` volume. It holds titles and who requested them, but no keys.
 - One owner, one private chat, and messages in English only.
 

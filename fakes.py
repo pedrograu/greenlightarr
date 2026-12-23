@@ -41,7 +41,9 @@ class World:
         self.seerr = {}
         self.titles = {("movie", 693134): {"title": "Dune: Part Two", "releaseDate": "2024-02-27",
                                             "posterPath": "/dune.jpg"},
-                       ("tv", 4588): {"name": "ER", "firstAirDate": "1994-09-19"}}
+                       ("tv", 4588): {"name": "ER", "firstAirDate": "1994-09-19",
+                                       "status": "Ended"}}
+        self.air_days = {}
         self.search_results = [
             {"id": 693134, "mediaType": "movie", "title": "Dune: Part Two",
              "releaseDate": "2024-02-27"},
@@ -153,6 +155,9 @@ class World:
             return self.keep_message(body)
         if name == "/sendPhoto":
             return self.keep_photo(body, body["photo"], body["caption"])
+        if name == "/editMessageReplyMarkup":
+            self.messages[body["message_id"]]["reply_markup"] = body["reply_markup"]
+            return 200, {"result": True}
         if name.startswith("/editMessage"):
             old = self.messages.get(body["message_id"])
             if not old:
@@ -183,6 +188,10 @@ class World:
 
     def seerr_api(self, method, path, query, body):
         parts = path.split("/")[3:]
+        if len(parts) == 4:
+            days = self.air_days[int(parts[3])]
+            return 200, {"episodes": [{"episodeNumber": n, "airDate": day}
+                                      for n, day in enumerate(days, 1)]}
         if parts[0] in ("movie", "tv"):
             return 200, self.titles[(parts[0], int(parts[1]))]
         if parts[0] == "search":

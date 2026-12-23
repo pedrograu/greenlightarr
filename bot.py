@@ -13,7 +13,7 @@ import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import date
+from datetime import date, datetime, timedelta
 
 SEERR_INTERVAL = 30
 LONG_POLL = 25
@@ -21,6 +21,15 @@ ARRIVAL_WAIT = 60
 OUTAGE_ALERT_AFTER = 600
 PAGE_SIZE = 5
 MATCHES = 8
+LIST_LIFE = 1800  # Radarr and Sonarr forget a search after about this long
+
+# Reminders, in days.
+AFTER_DIGITAL = 7  # the date is the first in any country, and good releases take a few days
+AFTER_EPISODE = 2
+AFTER_CINEMAS = 60  # when to ask about a film that still has no digital date
+ASK_AGAIN = 30
+REMIND_HOUR = 9  # no reminders at night
+LATER = [("3 days", 3), ("1 week", 7), ("1 month", 30)]
 POSTERS = "https://image.tmdb.org/t/p/w780"
 CAPTION_LIMIT = 1024  # Telegram's, for the text under a picture
 
@@ -45,6 +54,18 @@ ASK_TITLE = {**KEYBOARD, "input_field_placeholder": "Title of a film or show"}
 # What Seerr knows of a title, from its mediaInfo.status. Unknown ones can be requested.
 IN_LIBRARY = {2: ("⏳", "Requested"), 3: ("⏳", "Requested"), 4: ("🟡", "Partly in the library"),
               5: ("✅", "In the library"), 6: ("⛔", "Blocklisted")}
+
+
+def now():
+    return datetime.now()
+
+
+def today():
+    return now().date()
+
+
+def in_days(number):
+    return today() + timedelta(days=number)
 
 
 def log(message):
@@ -155,24 +176,34 @@ def read_date(text):
 
 def since(day):
     """Says whether the day has come: "since 14 May 2024" or "from 20 January 2030"."""
-    return f"{'since' if day <= date.today() else 'from'} {day.day} {day:%B %Y}"
+    return f"{'since' if day <= today() else 'from'} {day.day} {day:%B %Y}"
 
 
-def film_dates(details):
-    """The first digital release in any country, as good releases tend to appear then."""
+def day_name(day):
+    return f"{day.day} {day:%B}" + (f" {day.year}" if day.year != today().year else "")
+
+
+def film_days(details):
+    """The first digital and cinema days in any country, or None for each one not known."""
     found = [
         (release.get("type"), read_date(release.get("release_date")))
         for country in (details.get("releases") or {}).get("results") or []
         for release in country.get("release_dates") or []
     ]
     digital = [day for kind, day in found if day and kind == DIGITAL]
-    if digital and min(digital) > date.today():
-        return f"🔜 <b>Not out yet: on digital {since(min(digital))}</b>"
-    if digital:
-        return f"📅 On digital {since(min(digital))}"
     cinemas = [day for kind, day in found if day and kind in (LIMITED_CINEMAS, CINEMAS)]
+    return min(digital, default=None), min(cinemas, default=None)
+
+
+def film_dates(details):
+    """Good releases tend to appear with the digital one."""
+    digital, cinemas = film_days(details)
+    if digital and digital > today():
+        return f"🔜 <b>Not out yet: on digital {since(digital)}</b>"
+    if digital:
+        return f"📅 On digital {since(digital)}"
     text = "📅 No digital date known"
-    return f"{text} · in cinemas {since(min(cinemas))}" if cinemas else text
+    return f"{text} · in cinemas {since(cinemas)}" if cinemas else text
 
 
 def show_dates(details, seasons):
@@ -182,6 +213,21 @@ def show_dates(details, seasons):
     return "\n".join(
         f"📅 {season_name(s)}: " + (f"on air {since(days[s])}" if days.get(s) else "no air date known")
         for s in sorted({*seasons[:1], *seasons[-1:]})
+    )
+
+
+def has_ended(details):
+    return details.get("status") in ("Ended", "Canceled")
+
+
+def episode_names(episodes):
+    """Such as "Season 2 E03, E04", from (day, season, number) of each episode."""
+    seasons = {}
+    for _, season, number in sorted(episodes, key=lambda e: e[1:]):
+        seasons.setdefault(season, []).append(f"E{number:02}")
+    return "; ".join(
+        f"{season_name(s)} " + (", ".join(e) if len(e) <= 5 else f"{e[0]} to {e[-1]}")
+        for s, e in seasons.items()
     )
 
 
@@ -270,6 +316,8 @@ class Bot:
         self.found = {}  # request id -> (season or None, releases); Radarr and Sonarr forget them too
         self.matches = None  # the latest titles found in Seerr, with their nonce and message
         self.asking = False  # Search was tapped, so the next text is a title
+        self.listed = {}  # request id -> when its releases were found
+        self.retry = {}  # request id -> when to check its dates again after an error
         self.seerr_down_since = None
         self.outage_told = False
 
@@ -279,6 +327,10 @@ class Bot:
         """Saved before it is sent, so a message that fails to go out is sent later."""
         entry = self.requests[key]
         nonce = secrets.token_hex(4)
+        if state != "waiting":
+            entry.pop("wait", None)  # any other step ends the wait
+        if state == "done":
+            entry.pop("follow", None)
         entry.update(
             state=state,
             nonce=nonce,
@@ -379,7 +431,7 @@ class Bot:
 
         waiting = {str(r["id"]) for r in pending}
         for key, entry in list(self.requests.items()):
-            if entry["state"] == "pending" and key not in waiting:
+            if key not in waiting and not self.approved(entry):
                 self.decided_elsewhere(key)
 
     def list_requests(self, status):
@@ -389,13 +441,14 @@ class Bot:
     def add(self, request):
         key, kind, tmdb = str(request["id"]), request["type"], request["media"]["tmdbId"]
         seasons = sorted(s["seasonNumber"] for s in request.get("seasons") or [])
-        poster, dates = None, ""
+        poster, dates, ended = None, "", False
         try:
             details = self.seerr.call("GET", f"/api/v1/{kind}/{int(tmdb)}")
             poster = details.get("posterPath")
             name = details.get("title") or details.get("name") or ""
             year = (details.get("releaseDate") or details.get("firstAirDate") or "")[:4]
             title = f"{name} ({year})" if year else name
+            ended = has_ended(details)
             dates = film_dates(details) if kind == "movie" else show_dates(details, seasons)
         except ApiError:
             title = ""
@@ -405,7 +458,9 @@ class Bot:
             "state": "new",
         }
         if kind == "tv":
-            self.requests[key].update(tvdb=request["media"].get("tvdbId"), seasons=seasons)
+            self.requests[key].update(
+                tvdb=request["media"].get("tvdbId"), seasons=seasons, ended=ended
+            )
         return key
 
     def with_dates(self, key, text):
@@ -417,18 +472,25 @@ class Bot:
         if request["type"] == "tv":
             names = ", ".join(map(season_name, self.requests[key]["seasons"]))
             text = f"⏳ Show requested by {who}: {names or 'no season given'}."
-        self.requests[key]["question"] = self.with_dates(key, text)
+        self.requests[key].update(question=self.with_dates(key, text), who=who)
         self.show_question(key)
 
     def show_question(self, key, problem=""):
-        text = self.requests[key]["question"] + (f"\n\n{problem}" if problem else "")
-        self.show(key, "pending", text, [("✅ Approve", "approve"), ("❌ Reject", "reject")])
+        entry = self.requests[key]
+        text = entry["question"] + (f"\n\n{problem}" if problem else "")
+        self.show(key, "pending", text, [
+            ("✅ Approve", "approve"),
+            (entry.get("later") or "🔔 Remind me", "remind"),
+            ("❌ Reject", "reject"),
+        ])
 
     def offer_search(self, key, text, label="🔍 Find releases"):
         if self.requests[key]["type"] == "tv":
             self.offer_seasons(key, text)
             return
-        self.show(key, "approved", text, [(label, "search"), ("Not now", "leave")])
+        self.show(key, "approved", text, [
+            (label, "search"), ("🔔 Remind me later", "remind"), ("Not now", "leave"),
+        ])
 
     def offer_seasons(self, key, text):
         """Stays in the chat, as a season still airing is searched again for new episodes."""
@@ -442,6 +504,10 @@ class Bot:
                     sent.append(f"{mark} {season_name(int(season))}: {names}")
         text = "\n".join(filter(None, [text, *sent])) or "✅ Approved. Pick a season to search."
         buttons = [(f"🔍 {season_name(s)}", "search", s) for s in entry["seasons"]]
+        if entry.get("follow"):
+            buttons.append(("🔕 Stop reminders", "unfollow"))
+        elif not entry.get("ended"):
+            buttons.append(("🔔 Remind me of new episodes", "remind"))
         self.show(key, "approved", text, buttons)
 
     def decided_elsewhere(self, key):
@@ -472,7 +538,8 @@ class Bot:
             self.say("Which title? Send the name of a film or show.", ASK_TITLE)
         elif text == STATUS_BUTTON or text.startswith("/"):
             waiting = sum(e["state"] == "pending" for e in self.requests.values())
-            self.say(f"I'm running. Requests waiting for you: {waiting}.")
+            text = f"I'm running. Requests waiting for you: {waiting}."
+            self.say("\n".join([text, *self.waiting_list()]))
         elif asking and text:
             self.look_up(text[:100])
         else:
@@ -591,8 +658,243 @@ class Bot:
             if error.status in (404, 409):
                 self.decided_elsewhere(key)
             else:
-                self.show_question(key, f"⚠️ That didn't work ({error}). Try again.")
+                self.go_back(key, f"⚠️ That didn't work ({error}). Try again.")
             return False
+
+    # Reminders
+
+    def approved(self, entry):
+        """Whether Seerr's question is settled. A request can wait before or after that."""
+        if entry["state"] == "waiting":
+            return entry["wait"]["approved"]
+        return entry["state"] != "pending"
+
+    def remind(self, key, delay=AFTER_DIGITAL):
+        """Wait for the title's dates, or let the owner say when if they are of no more help."""
+        self.found.pop(key, None)
+        entry = self.requests[key]
+        wait = {"approved": self.approved(entry), "delay": delay}
+        # What aired before this is out already.
+        follow = {"told": in_days(-AFTER_EPISODE).isoformat()} if entry["type"] == "tv" else None
+        try:
+            step, text = self.plan(key, wait, follow)
+        except ApiError as error:
+            self.go_back(key, f"⚠️ I couldn't check the dates ({error}). Try again.")
+            return
+        if step != "wait":
+            self.offer_times(key)
+            return
+        if follow:
+            entry["follow"] = follow
+            if wait["approved"]:
+                self.offer_seasons(key, f"🔔 {text}")
+                return
+        entry["wait"] = wait
+        self.show_wait(key)
+
+    def plan(self, key, wait, follow):
+        """What to do today, and the text for it: "wait", "remind", "ask" or "over".
+
+        Only asks Seerr, which gets the dates from TMDB, so it never costs a search."""
+        entry = self.requests[key]
+        details = self.seerr.call("GET", f"/api/v1/{entry['type']}/{int(entry['tmdb'])}")
+        if follow:
+            step, text, note = self.plan_show(entry, details, wait, follow)
+            follow["note"] = note
+        else:
+            step, text, note = self.plan_film(details, wait)
+        wait.update(text=text, note=note)
+        return step, text
+
+    def plan_film(self, details, wait):
+        digital, cinemas = film_days(details)
+        wait["digital"] = digital.isoformat() if digital else None
+        if digital:
+            due = digital + timedelta(days=wait["delay"])
+            if due <= today():
+                return "remind", f"Out on digital {since(digital)}.", ""
+            text = f"On digital {since(digital)}. I'll remind you on {day_name(due)}."
+            return "wait", text, day_name(due)
+        return self.plan_question(wait, "digital date", cinemas)
+
+    def plan_show(self, entry, details, wait, follow):
+        episodes, unknown = self.episodes(entry, details)
+        told, out = read_date(follow["told"]), in_days(-AFTER_EPISODE)
+        aired = [e for e in episodes if told < e[0] <= out]
+        coming = [e for e in episodes if e[0] > out]
+        latest = max((e[0] for e in episodes), default=None)
+        # TMDB may list the next episode late, so a season isn't over as soon as its list is.
+        fresh = "note" in follow and latest and latest > in_days(-ASK_AGAIN)
+        follow["over"] = not coming and (has_ended(details) or not (unknown or fresh))
+        if aired:
+            follow["told"] = out.isoformat()
+            return "remind", f"Aired: {episode_names(aired)}.", "no date yet"
+        if coming:
+            first = min(coming)[0]
+            names = episode_names([e for e in coming if e[0] == first])
+            due = day_name(first + timedelta(days=AFTER_EPISODE))
+            text = (f"I'll remind you {AFTER_EPISODE} days after each episode airs. "
+                    f"Next: {names}, on {due}.")
+            return "wait", text, f"{names}, {due}"
+        if follow["over"]:
+            return "over", "Every episode has aired.", ""
+        if wait["approved"]:
+            return "wait", "No dates yet for new episodes. I check every day.", "no date yet"
+        return self.plan_question(wait, "date for new episodes")
+
+    def plan_question(self, wait, missing, cinemas=None):
+        """Without a date, ask from time to time, as TMDB may never get one."""
+        days = [read_date(wait.get("ask")), cinemas and cinemas + timedelta(days=AFTER_CINEMAS)]
+        ask = max(filter(None, days), default=None)
+        if not wait.get("ask") and (not ask or ask <= today()):
+            ask = in_days(ASK_AGAIN)
+        wait["ask"] = ask.isoformat()
+        if ask <= today():
+            return "ask", f"Still no {missing}. Keep waiting?", ""
+        text = (f"No {missing} yet. I check every day, and I'll ask you on {day_name(ask)} "
+                "if there's still none.")
+        return "wait", text, f"no date yet, I'll ask on {day_name(ask)}"
+
+    def episodes(self, entry, details):
+        """(day, season, number) of each episode that matters, and whether some have no date."""
+        listed = {s.get("seasonNumber") for s in details.get("seasons") or []}
+        current = (details.get("lastEpisodeToAir") or {}).get("seasonNumber") or 0
+        found, unknown = [], False
+        for season in [s for s in entry["seasons"] if s] or entry["seasons"]:
+            if season and season < current:
+                continue  # it aired whole, so there's no need to ask Seerr for it
+            if season not in listed:
+                unknown = True
+                continue
+            path = f"/api/v1/tv/{int(entry['tmdb'])}/season/{int(season)}"
+            episodes = self.seerr.call("GET", path).get("episodes") or []
+            days = [(read_date(e.get("airDate")), season, e["episodeNumber"]) for e in episodes]
+            found += [e for e in days if e[0]]
+            unknown = unknown or not days or any(not e[0] for e in days)
+        return found, unknown
+
+    def show_wait(self, key, problem=""):
+        entry = self.requests[key]
+        wait = entry["wait"]
+        text = f"🔔 {wait['text']}" + (f"\n\n{problem}" if problem else "")
+        if not wait["approved"]:
+            others = [("✅ Approve now", "approve"), ("❌ Reject", "reject")]
+        elif entry["type"] == "tv":
+            others = [("Back to the seasons", "leave")]
+        else:
+            others = [("🔍 Search now", "search"), ("🔕 Stop waiting", "leave")]
+        self.show(key, "waiting", text, [("📅 Change", "times"), *others])
+
+    def offer_times(self, key):
+        entry = self.requests[key]
+        digital = read_date((entry.get("wait") or {}).get("digital"))
+        delays = [("On release day", 0), ("3 days after", 3), ("1 week after", 7)]
+        buttons = [
+            (label, "delay", days) for label, days in delays
+            if digital and digital + timedelta(days=days) > today()
+        ]
+        text = f"On digital {since(digital)}. When do I remind you?" if buttons else (
+            "When do I remind you?" if entry["state"] == "waiting"
+            else "It's already out, so no date to wait for. When do I remind you?"
+        )
+        buttons = buttons or [(label, "snooze", days) for label, days in LATER]
+        state = entry["state"] if entry["state"] in ("pending", "waiting") else "approved"
+        self.show(key, state, f"🔔 {text}", [*buttons, ("Back", "back")])
+
+    def snooze(self, key, days):
+        entry = self.requests[key]
+        day = in_days(days)
+        entry["wait"] = {
+            "approved": self.approved(entry), "snooze": day.isoformat(),
+            "text": f"I'll remind you on {day_name(day)}.", "note": day_name(day),
+        }
+        entry.pop("follow", None)  # the owner's own date replaces the episodes'
+        self.show_wait(key)
+
+    def go_back(self, key, problem=""):
+        entry = self.requests[key]
+        if entry.get("wait"):
+            self.show_wait(key, problem)
+        elif not self.approved(entry):
+            self.show_question(key, problem)
+        elif problem:
+            self.offer_search(key, problem)
+        else:
+            self.leave(key)
+
+    def unfollow(self, key):
+        self.requests[key].pop("follow", None)
+        self.offer_seasons(key, "🔕 No more reminders.")
+
+    def waiting_list(self):
+        lines = []
+        for entry in self.requests.values():
+            note = (entry.get("wait") or entry.get("follow") or {}).get("note")
+            if note:
+                lines.append(f"• {short(entry['title'], 80)}: {note}")
+        more = [f"…and {len(lines) - 20} more"] if len(lines) > 20 else []
+        return ["", "🔔 Waiting for later", *lines[:20], *more] if lines else []
+
+    def check_reminders(self):
+        """Once a day for each title that waits."""
+        if now().hour < REMIND_HOUR:
+            return
+        for key, entry in list(self.requests.items()):
+            if not (entry.get("wait") or entry.get("follow")):
+                continue
+            if entry.get("checked") == today().isoformat():
+                continue
+            if time.monotonic() < self.retry.get(key, 0):
+                continue
+            if key in self.found and time.monotonic() < self.listed[key] + LIST_LIFE:
+                continue  # the owner is picking a release
+            try:
+                self.check_reminder(key)
+            except ApiError as error:
+                log(f"Request {key}: dates not checked, will retry ({error})")
+                self.retry[key] = time.monotonic() + 3600
+                continue
+            entry["checked"] = today().isoformat()
+            self.store.save()
+
+    def check_reminder(self, key):
+        entry = self.requests[key]
+        waiting, follow = entry.get("wait"), entry.get("follow")
+        if waiting and waiting.get("snooze"):
+            if read_date(waiting["snooze"]) <= today():
+                self.send_reminder(key, "You asked me to remind you about this.")
+            return
+        before = waiting and waiting["text"]
+        wait = waiting or {"approved": self.approved(entry)}
+        step, text = self.plan(key, wait, follow)
+        if follow and follow["over"]:
+            entry.pop("follow")
+        if step == "remind" or waiting and step in ("ask", "over"):
+            later = "🔔 Keep waiting" if step == "ask" else "🔔 Remind me later"
+            self.send_reminder(key, text, later)
+        elif waiting and text != before:
+            self.show_wait(key)
+
+    def send_reminder(self, key, text, later="🔔 Remind me later"):
+        """A new message, as Telegram doesn't notify about edited ones."""
+        entry = self.requests[key]
+        approved = self.approved(entry)
+        self.found.pop(key, None)
+        if entry.get("message_id"):
+            body = {"chat_id": self.owner, "message_id": entry["message_id"],
+                    "reply_markup": {"inline_keyboard": []}}
+            try:
+                self.telegram.call("POST", "/editMessageReplyMarkup", body=body)
+            except ApiError as error:
+                log(f"Request {key}: old buttons not removed ({error})")  # they do nothing anyway
+        entry.update(message_id=None, photo=False)
+        log(f"Request {key}: reminder")
+        if approved:
+            self.offer_search(key, f"🔔 {text}")
+            return
+        who = f"\n⏳ Requested by {entry['who']}." if entry.get("who") else ""
+        entry.update(question=f"🔔 {text}{who}", later=later)
+        self.show_question(key)
 
     def search(self, key, season=None, anyway=False):
         self.found.pop(key, None)
@@ -617,6 +919,7 @@ class Bot:
             )
             return
         self.found[key] = (season, releases)
+        self.listed[key] = time.monotonic()
         self.choose(key, 0)
 
     def film_releases(self, key):
@@ -702,6 +1005,8 @@ class Bot:
             buttons.append((f"Show more ({len(releases) - following})", "more", following))
         elif start:
             buttons.append(("Back to the first ones", "more", 0))
+        if season is None:
+            buttons.append(("🔔 Remind me later", "remind"))
         buttons.append(("None of these" if season is None else "Back", "leave"))
         title = "Pick a release:" if season is None else f"{season_name(season)}. Pick a release:"
         # The title of the request goes in the same caption.
@@ -762,7 +1067,7 @@ class Bot:
             key,
             "approved",
             "Nothing downloaded. The film stays in Radarr, approved.",
-            [("🔍 Search again", "search")],
+            [("🔍 Search again", "search"), ("🔔 Remind me later", "remind")],
         )
 
     def expired(self, key):
@@ -787,7 +1092,7 @@ class Bot:
                 if movies and movies[0].get("hasFile"):
                     self.show(key, "done", "✅ Downloaded, in the library.")
             elif entry["state"] == "approved" and entry["type"] == "tv":
-                # Only while the season buttons show: a redraw would wipe a list being picked from.
+                # Not while a list is being picked from: a redraw would wipe it.
                 if self.mark_filed(key):
                     self.offer_seasons(key, "")
 
@@ -853,7 +1158,15 @@ class Bot:
             self.choose(key, int(extra[0]))
         elif action == "search" and extra[0]:
             self.search(key, int(extra[0]), anyway=extra[1] == "anyway")
-        elif action in ("approve", "reject", "search", "leave"):
+        elif action == "delay":
+            self.remind(key, int(extra[0]))
+        elif action == "snooze":
+            self.snooze(key, int(extra[0]))
+        elif action == "times":
+            self.offer_times(key)
+        elif action == "back":
+            self.go_back(key)
+        elif action in ("approve", "reject", "search", "leave", "remind", "unfollow"):
             getattr(self, action)(key)
 
     def updates(self, timeout):
@@ -874,6 +1187,19 @@ class Bot:
                 self.offer_search(key, "⚠️ The search was interrupted.", "🔄 Search again")
             elif entry["state"] == "sending":
                 self.unsure(key)
+            elif entry["state"] in ("pending", "approved") and not entry.get("ended"):
+                self.add_remind_button(key)
+
+    def add_remind_button(self, key):
+        """For messages sent by a version without reminders."""
+        entry = self.requests[key]
+        actions = {row[0]["callback_data"].split(":")[0] for row in entry.get("buttons") or []}
+        if not actions or actions & {"remind", "unfollow", "snooze", "delay"}:
+            return
+        button = {"text": "🔔 Remind me", "callback_data": f"remind:{key}:{entry['nonce']}"}
+        entry["buttons"].insert(1 if entry["type"] == "movie" else len(entry["buttons"]), [button])
+        entry["undelivered"] = True
+        self.store.save()
 
     def check_seerr(self):
         for key, entry in list(self.requests.items()):
@@ -921,6 +1247,7 @@ class Bot:
             if time.monotonic() >= next_check:
                 self.guarded(self.check_seerr)
                 self.guarded(self.check_downloads)
+                self.guarded(self.check_reminders)
                 next_check = time.monotonic() + SEERR_INTERVAL
             # A full wait could run past the next check.
             until_check = math.ceil(next_check - time.monotonic())

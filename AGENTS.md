@@ -21,12 +21,15 @@ Each request is an entry in `Store` (`state.json`), keyed by Seerr's request ID.
 | `new` | Being added. Dropped on restart, then added again |
 | `pending` | Waiting for Approve or Reject |
 | `approved` | Offering a search. Shows stay here, with a button per season |
+| `waiting` | Parked with Remind me. `wait` says until when, and whether it was approved before |
 | `searching`, `sending` | Waiting for Radarr or Sonarr. Found on restart, they mean the bot was interrupted |
 | `choosing` | A list of releases is on screen |
 | `downloading` | A film was sent, and is watched until it's in the library |
 | `done` | Nothing left to do |
 
 Search results live only in memory (`Bot.found`), because Radarr and Sonarr forget them too.
+
+`Bot.check_reminders` looks once a day, from `REMIND_HOUR`, at each title that waits. `plan` gets the dates from Seerr (never the indexers) and decides whether to remind, ask or keep waiting. A show with reminders has `follow`, which outlives approval: `told` is the last air day already covered. A reminder is a new message, because Telegram doesn't notify about edits. Tests move the clock by replacing `bot.now`.
 
 Two buttons stay under the chat (`KEYBOARD`): Search and Status. Text is a title to look up in Seerr only right after Search (`Bot.read`, `Bot.asking`); anything else points back to the buttons. The titles found live only in memory too (`Bot.matches`), with their own nonce, so only the latest list's buttons work. Tapping one requests it in Seerr, and that list's message becomes the new request's message.
 
