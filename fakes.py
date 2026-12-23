@@ -1,6 +1,8 @@
 """Pretend Telegram, Seerr, Radarr and Sonarr, so the bot can be tested without touching the real ones."""
 
+import html
 import json
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -62,6 +64,7 @@ class World:
         self.season_searches = []
         self.episodes_filed = set()
         self.fail = {}
+        self.bad_posters = False
         self.reaches_radarr = True
         self.next_update = 1
         world = self
@@ -147,14 +150,36 @@ class World:
                     return 200, {"result": waiting}
                 time.sleep(0.02)
         if name == "/sendMessage":
-            number = len(self.messages) + 1
-            self.messages[number] = body
-            return 200, {"result": {"message_id": number}}
-        if name == "/editMessageText":
-            if body["message_id"] not in self.messages:
+            return self.keep_message(body)
+        if name == "/sendPhoto":
+            return self.keep_photo(body, body["photo"], body["caption"])
+        if name.startswith("/editMessage"):
+            old = self.messages.get(body["message_id"])
+            if not old:
                 return 400, {"description": "Bad Request: message to edit not found"}
-            self.messages[body["message_id"]] = body
+            if name == "/editMessageMedia":
+                media = body["media"]
+                return self.keep_photo(body, media["media"], media["caption"])
+            if ("photo" in old) != (name == "/editMessageCaption"):
+                return 400, {"description": "Bad Request: there is no such text in the message"}
+            if "photo" in old:
+                return self.keep_photo(body, old["photo"], body["caption"])
+            return self.keep_message(body)
         return 200, {"result": True}
+
+    def keep_message(self, body):
+        number = body.get("message_id") or len(self.messages) + 1
+        self.messages[number] = body
+        return 200, {"result": {"message_id": number}}
+
+    def keep_photo(self, body, photo, caption):
+        """Kept with its caption as "text", so tests read every message the same way."""
+        if self.bad_posters:
+            return 400, {"description": "Bad Request: failed to get HTTP URL content"}
+        plain = html.unescape(re.sub(r"<[^>]+>", "", caption))
+        if len(plain.encode("utf-16-le")) // 2 > 1024:
+            return 400, {"description": "Bad Request: message caption is too long"}
+        return self.keep_message({**body, "photo": photo, "text": caption})
 
     def seerr_api(self, method, path, query, body):
         parts = path.split("/")[3:]

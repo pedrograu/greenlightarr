@@ -40,7 +40,7 @@ Two buttons stay under the chat (`KEYBOARD`): Search and Status. Text is a title
 - **Secrets stay out of logs, messages and `state.json`.** Telegram's URL contains the token, so `ApiError` never includes a URL, and unexpected errors log only their type and place. Redirects are refused, as they would send the API key elsewhere.
 - **Save before sending.** `show` stores a message before sending it, so a failed one goes out later.
 - **Escape with `html.escape`** any text that comes from another service: messages use Telegram's HTML mode.
-- **Telegram limits:** 4096 characters per message and 64 bytes per button's `callback_data`.
+- **Telegram limits:** 4096 characters per message, 1024 for a photo's caption (requests with a poster) and 64 bytes per button's `callback_data`.
 
 ## Style
 

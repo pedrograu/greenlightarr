@@ -21,7 +21,8 @@ ARRIVAL_WAIT = 60
 OUTAGE_ALERT_AFTER = 600
 PAGE_SIZE = 5
 MATCHES = 8
-POSTERS = "https://image.tmdb.org/t/p/w342"
+POSTERS = "https://image.tmdb.org/t/p/w780"
+CAPTION_LIMIT = 1024  # Telegram's, for the text under a picture
 
 # Radarr and Sonarr can live under a path, such as http://server/radarr.
 ADDRESS = r"https?://[\w.:-]+(/[\w./-]*)?"
@@ -134,11 +135,10 @@ def requestable(result):
     return status not in (2, 3, 4, 5, 6)
 
 
-def poster_preview(poster):
-    """Telegram downloads the poster itself. Unlike a photo's caption, the text can stay long."""
-    if not poster:
-        return {"is_disabled": True}
-    return {"url": POSTERS + poster, "prefer_small_media": True, "show_above_text": True}
+def fits_caption(text):
+    """Telegram counts the text without its HTML, and most emoji as two."""
+    plain = html.unescape(re.sub(r"<[^>]+>", "", text))
+    return len(plain.encode("utf-16-le")) // 2 <= CAPTION_LIMIT
 
 
 def season_name(season):
@@ -196,21 +196,31 @@ def covers(release):
     return "+".join(f"E{number:02}" for number in episodes)
 
 
-def describe(number, release):
+def describe(number, release, length=150):
     languages = ", ".join(l["name"] for l in release.get("languages") or []) or "Unknown language"
+    languages = short(languages, 40)
     facts = [quality_name(release), languages, gigabytes(release.get("size") or 0)]
     if covers(release):
         facts.insert(0, covers(release))
     if release.get("seeders") is not None:
         facts.append(f"{release['seeders']} seeders")
     lines = [f"{star(number, release)}<b>{number}.</b> {html.escape(' · '.join(facts))}"]
-    lines.append(f"<i>{html.escape(short(release.get('title') or '', 150))}</i>")
+    lines.append(f"<i>{html.escape(short(release.get('title') or '', length))}</i>")
     if release.get("sent"):
         lines.append("⬇️ Downloading")
     elif release.get("rejected"):
         reason = (release.get("rejections") or ["outside your rules"])[0]
-        lines.append(f"⚠️ {html.escape(short(reason, 120))}")
+        lines.append(f"⚠️ {html.escape(short(reason, min(length, 120)))}")
     return "\n".join(lines)
+
+
+def describe_page(title, page):
+    """Long names are cut only as much as it takes to fit under the poster."""
+    for length in (150, 120, 90, 60, 40, 20):
+        text = "\n\n".join([title, *(describe(i + 1, r, length) for i, r in page)])
+        if fits_caption(text):
+            break
+    return text
 
 
 def star(number, release):
@@ -284,27 +294,56 @@ class Bot:
 
     def deliver(self, key):
         entry = self.requests[key]
-        message = {
-            "chat_id": self.owner,
-            "text": entry["text"],
-            "parse_mode": "HTML",
-            "link_preview_options": poster_preview(entry.get("poster")),
-            "reply_markup": {"inline_keyboard": entry["buttons"]},
-        }
         try:
-            if not (entry.get("message_id") and self.edit(entry["message_id"], message)):
-                sent = self.telegram.call("POST", "/sendMessage", body=message)
-                entry["message_id"] = sent["result"]["message_id"]
+            try:
+                self.send_entry(entry)
+            except ApiError as error:
+                if error.status != 400 or not entry.get("poster"):
+                    raise
+                # The buttons matter more than a poster Telegram can't use.
+                log(f"Request {key}: sent without its poster ({error})")
+                entry["poster"] = None
+                self.send_entry(entry)
         except ApiError as error:
             log(f"Request {key}: message not sent, will retry ({error})")
             return
         entry["undelivered"] = False
         self.store.save()
 
-    def edit(self, message_id, message):
+    def send_entry(self, entry):
+        """A photo with the text as its caption, or only text for a title without a poster."""
+        common = {
+            "chat_id": self.owner, "reply_markup": {"inline_keyboard": entry["buttons"]},
+        }
+        text = {"text": entry["text"], "parse_mode": "HTML",
+                "link_preview_options": {"is_disabled": True}}
+        caption = {"caption": entry["text"], "parse_mode": "HTML"}
+        # Telegram downloads the poster itself.
+        poster = POSTERS + entry["poster"] if entry.get("poster") else None
+        if entry.get("message_id"):
+            if entry.get("photo"):
+                edited = self.edit(entry["message_id"], {**common, **caption}, "Caption")
+            elif poster:
+                # Turns a text message, such as the list of titles found, into a photo.
+                media = {"type": "photo", "media": poster, **caption}
+                edited = self.edit(entry["message_id"], {**common, "media": media}, "Media")
+                entry["photo"] = edited
+            else:
+                edited = self.edit(entry["message_id"], {**common, **text})
+            if edited:
+                return
+        if poster:
+            sent = self.telegram.call(
+                "POST", "/sendPhoto", body={**common, "photo": poster, **caption}
+            )
+        else:
+            sent = self.telegram.call("POST", "/sendMessage", body={**common, **text})
+        entry.update(message_id=sent["result"]["message_id"], photo=bool(poster))
+
+    def edit(self, message_id, message, part="Text"):
         """False if the message is gone, for example because the owner deleted it."""
         try:
-            self.telegram.call("POST", "/editMessageText", body={**message, "message_id": message_id})
+            self.telegram.call("POST", f"/editMessage{part}", body={**message, "message_id": message_id})
         except ApiError as error:
             if error.status != 400:
                 raise
@@ -665,9 +704,10 @@ class Bot:
             buttons.append(("Back to the first ones", "more", 0))
         buttons.append(("None of these" if season is None else "Back", "leave"))
         title = "Pick a release:" if season is None else f"{season_name(season)}. Pick a release:"
-        self.show(
-            key, "choosing", "\n\n".join([title, *(describe(i + 1, r) for i, r in page)]), buttons
-        )
+        # The title of the request goes in the same caption.
+        heading = f"<b>{html.escape(self.requests[key]['title'])}</b>\n"
+        text = describe_page(heading + title, page).removeprefix(heading)
+        self.show(key, "choosing", text, buttons)
 
     def get(self, key, index):
         if key not in self.found:
