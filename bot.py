@@ -13,6 +13,7 @@ import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import date
 
 SEERR_INTERVAL = 30
 LONG_POLL = 25
@@ -24,6 +25,9 @@ POSTERS = "https://image.tmdb.org/t/p/w342"
 
 # Radarr and Sonarr can live under a path, such as http://server/radarr.
 ADDRESS = r"https?://[\w.:-]+(/[\w./-]*)?"
+
+# TMDB's types of film release, which Seerr passes on.
+LIMITED_CINEMAS, CINEMAS, DIGITAL = 2, 3, 4
 
 PENDING, APPROVED, DECLINED, FAILED, COMPLETED = 1, 2, 3, 4, 5
 
@@ -139,6 +143,46 @@ def poster_preview(poster):
 
 def season_name(season):
     return f"Season {season}" if season else "Specials"
+
+
+def read_date(text):
+    """TMDB gives a day, with or without a time. None if it's missing or malformed."""
+    try:
+        return date.fromisoformat((text or "")[:10])
+    except ValueError:
+        return None
+
+
+def since(day):
+    """Says whether the day has come: "since 14 May 2024" or "from 20 January 2030"."""
+    return f"{'since' if day <= date.today() else 'from'} {day.day} {day:%B %Y}"
+
+
+def film_dates(details):
+    """The first digital release in any country, as good releases tend to appear then."""
+    found = [
+        (release.get("type"), read_date(release.get("release_date")))
+        for country in (details.get("releases") or {}).get("results") or []
+        for release in country.get("release_dates") or []
+    ]
+    digital = [day for kind, day in found if day and kind == DIGITAL]
+    if digital and min(digital) > date.today():
+        return f"🔜 <b>Not out yet: on digital {since(min(digital))}</b>"
+    if digital:
+        return f"📅 On digital {since(min(digital))}"
+    cinemas = [day for kind, day in found if day and kind in (LIMITED_CINEMAS, CINEMAS)]
+    text = "📅 No digital date known"
+    return f"{text} · in cinemas {since(min(cinemas))}" if cinemas else text
+
+
+def show_dates(details, seasons):
+    """TMDB has no digital dates for shows. With many seasons, the first and last are enough."""
+    days = {s.get("seasonNumber"): read_date(s.get("airDate")) for s in details.get("seasons") or []}
+    seasons = [s for s in seasons if s] or seasons  # specials only matter on their own
+    return "\n".join(
+        f"📅 {season_name(s)}: " + (f"on air {since(days[s])}" if days.get(s) else "no air date known")
+        for s in sorted({*seasons[:1], *seasons[-1:]})
+    )
 
 
 def covers(release):
@@ -291,7 +335,8 @@ class Bot:
                 self.ask(self.add(request), request)
         for request in reversed(approved):
             if str(request["id"]) not in self.requests:
-                self.offer_search(self.add(request), "✅ Requested and already approved.")
+                key = self.add(request)
+                self.offer_search(key, self.with_dates(key, "✅ Requested and already approved."))
 
         waiting = {str(r["id"]) for r in pending}
         for key, entry in list(self.requests.items()):
@@ -304,25 +349,28 @@ class Bot:
 
     def add(self, request):
         key, kind, tmdb = str(request["id"]), request["type"], request["media"]["tmdbId"]
-        poster = None
+        seasons = sorted(s["seasonNumber"] for s in request.get("seasons") or [])
+        poster, dates = None, ""
         try:
             details = self.seerr.call("GET", f"/api/v1/{kind}/{int(tmdb)}")
             poster = details.get("posterPath")
             name = details.get("title") or details.get("name") or ""
             year = (details.get("releaseDate") or details.get("firstAirDate") or "")[:4]
             title = f"{name} ({year})" if year else name
+            dates = film_dates(details) if kind == "movie" else show_dates(details, seasons)
         except ApiError:
             title = ""
         title = title or f"{'Film' if kind == 'movie' else 'Show'} with TMDB number {tmdb}"
         self.requests[key] = {
-            "title": title, "type": kind, "tmdb": tmdb, "poster": poster, "state": "new"
+            "title": title, "type": kind, "tmdb": tmdb, "poster": poster, "dates": dates,
+            "state": "new",
         }
         if kind == "tv":
-            self.requests[key].update(
-                tvdb=request["media"].get("tvdbId"),
-                seasons=sorted(s["seasonNumber"] for s in request.get("seasons") or []),
-            )
+            self.requests[key].update(tvdb=request["media"].get("tvdbId"), seasons=seasons)
         return key
+
+    def with_dates(self, key, text):
+        return "\n".join(filter(None, [text, self.requests[key]["dates"]]))
 
     def ask(self, key, request):
         who = html.escape((request.get("requestedBy") or {}).get("displayName") or "Someone")
@@ -330,7 +378,7 @@ class Bot:
         if request["type"] == "tv":
             names = ", ".join(map(season_name, self.requests[key]["seasons"]))
             text = f"⏳ Show requested by {who}: {names or 'no season given'}."
-        self.requests[key]["question"] = text
+        self.requests[key]["question"] = self.with_dates(key, text)
         self.show_question(key)
 
     def show_question(self, key, problem=""):
@@ -465,7 +513,7 @@ class Bot:
         if request.get("status") == PENDING:
             self.ask(key, request)
         else:
-            self.offer_search(key, "✅ Requested.")
+            self.offer_search(key, self.with_dates(key, "✅ Requested."))
 
     def tell_match(self, message_id, match, text):
         message = {
