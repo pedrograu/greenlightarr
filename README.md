@@ -47,10 +47,11 @@ Tested with Seerr 3.5.2, Radarr 7.1.1 and Sonarr 5.0.0. Overseerr and Jellyseerr
 2. In both, turn **off** "Enable Automatic Search". Otherwise they download a release by themselves as soon as you approve.
 3. Check that the people who request don't have auto-approve permissions. The bot can only ask you about requests that wait for approval.
 
-### 2. Create the Telegram bot
+### 2. Create the Telegram bot and get your ID
 
 1. In Telegram, open **@BotFather**, send `/newbot` and follow the steps. It gives you a token.
 2. Open your new bot and press **Start**. A bot can't write to you before that.
+3. Open [@userinfobot](https://t.me/userinfobot) and press **Start**. It replies with your numeric Telegram ID. It's a separate bot, not part of Greenlightarr.
 
 <details>
 <summary>Does Seerr already send you Telegram messages?</summary>
@@ -75,7 +76,7 @@ Edit `.env`:
 | Setting | Where to find it |
 |---|---|
 | `TELEGRAM_BOT_TOKEN` | The message from @BotFather |
-| `TELEGRAM_OWNER_ID` | Leave `1` for now; see step 4 |
+| `TELEGRAM_OWNER_ID` | Your numeric ID, from [@userinfobot](https://t.me/userinfobot). Make sure it's yours: that account will be able to approve and download |
 | `SEERR_URL`<br>`RADARR_URL`<br>`SONARR_URL` | The address you open each one at, with its port, and its URL base if it has one |
 | `SEERR_API_KEY` | Seerr: Settings → General |
 | `RADARR_API_KEY`<br>`SONARR_API_KEY` | Radarr and Sonarr: Settings → General → Security |
@@ -83,20 +84,26 @@ Edit `.env`:
 
 Inside Docker, `localhost` means the bot's own container. Use your server's address, or the service names if they all share a Docker network.
 
-### 4. Start it and find your Telegram ID
+### 4. Start it
 
 ```bash
 docker compose up -d --build
-docker compose logs -f
 ```
 
-Send your bot any message. The log shows who wrote it:
+<details>
+<summary>Prefer not to use another bot to get your ID?</summary>
+
+<br>
+
+Leave `TELEGRAM_OWNER_ID=1`, start Greenlightarr and send your own bot any message. It won't answer, but `docker compose logs` shows who wrote:
 
 ```
 Ignored a message from Telegram user 123456789
 ```
 
-Put that number in `TELEGRAM_OWNER_ID` and run `docker compose up -d` again. Make sure it's yours: that account will be able to approve and download.
+Put your number in `TELEGRAM_OWNER_ID` and run `docker compose up -d` again.
+
+</details>
 
 ### 5. Check that it works
 
@@ -168,6 +175,7 @@ docker compose up -d --build
 | `The setting … is missing or malformed` | Check that line in `.env`: no quotes inside the value, and addresses start with `http://` or `https://` |
 | `Seerr: no answer` | The address is wrong, or not reachable from the container |
 | `error 401` or `error 403` | The API key or the token is wrong |
+| `Ignored a message from Telegram user …` when you write to the bot | `TELEGRAM_OWNER_ID` isn't your ID. Put that number in `.env` and run `docker compose up -d` again |
 | `Telegram: error 409` | Another program is reading messages with the same token |
 | "It hasn't reached Radarr" | Seerr isn't connected to Radarr, or Radarr isn't its default server |
 | "Already downloading" right after approving | "Enable Automatic Search" is still on in Seerr |
