@@ -1,45 +1,45 @@
+<div align="center">
+
+<img src="docs/logo.svg" width="88" height="88" alt="">
+
 # Greenlightarr
 
-Approve [Seerr](https://github.com/seerr-team/seerr) requests and pick the exact release to download, all in one Telegram chat.
+**Approve [Seerr](https://github.com/seerr-team/seerr) requests and pick the exact release to download, all in one Telegram chat.**
 
-<table>
-<tr>
-<th>A request arrives</th>
-<th>Approve, then pick a release</th>
-</tr>
-<tr>
-<td valign="top"><img src="docs/request.png" width="360" alt="A request arrives with Approve and Reject buttons"></td>
-<td valign="top"><img src="docs/releases.png" width="360" alt="After Approve, a list of releases to pick from"></td>
-</tr>
-<tr>
-<th>Request a title from the chat</th>
-<th>Shows, season by season</th>
-</tr>
-<tr>
-<td valign="top"><img src="docs/search.png" width="360" alt="Search and Status buttons, and the titles Seerr found"></td>
-<td valign="top"><img src="docs/show.png" width="360" alt="A show, with a search button per season"></td>
-</tr>
-</table>
+[Install](#install) &nbsp;·&nbsp; [Good to know](#good-to-know) &nbsp;·&nbsp; [Problems](#problems) &nbsp;·&nbsp; [Develop](#develop)
 
-<sub>Pictures made with the test fakes: the titles, releases and names are made up.</sub>
+<br>
 
-- **You choose every download.** The bot searches once in Radarr or Sonarr and lists the results. Nothing downloads until you tap one. ⭐ marks the one Radarr or Sonarr ranks best, and ⚠️ the ones outside your rules.
-- **Request from the chat.** Two buttons stay under the chat: 🔍 Search and ℹ️ Status. Tap Search and type a title. The bot lists what Seerr finds, with the year and a mark for each: ✅ in the library, 🟡 partly there, ⏳ requested, ➕ can be requested. Tap one to request it.
-- **Know if it's out yet.** Each request shows the film's first digital release date in any country, or when the requested seasons air. 🔜 marks a film that isn't on digital yet. The dates come from TMDB through Seerr, and some are missing.
-- **Nothing gets forgotten.** Tap 🔔 Remind me on a title that isn't out yet, and the bot writes again when it's worth a look: a week after a film's digital release, or two days after each episode airs. With no date, it checks every day and asks you now and then whether to keep waiting. If it's already out but you found no good release, pick 3 days, a week or a month. Reminders never search by themselves, and ℹ️ Status lists what's waiting.
-- **Films and shows.** Each season has its own search. Whole seasons come first, and you can pick several episodes from one list.
-- **Quiet.** The same message is updated along the way, and changes to ✅ once the title is in your library.
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/request-dark.webp"><img src="docs/request-light.webp" width="268" alt="A new request in the chat, with its poster and digital release date, and the buttons Approve, Remind me and Reject"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/releases-dark.webp"><img src="docs/releases-light.webp" width="268" alt="After Approve, a list of three releases with quality, languages, size and seeders, and a button for each one"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/search-dark.webp"><img src="docs/search-light.webp" width="268" alt="The film is now in the library. Below, a search for another title and what Seerr found"></picture>
+
+<sub>Illustrations, not screenshots. The messages and buttons are the bot's own; the titles, releases and names are made up.</sub>
+
+</div>
+
+## What it does
+
+- **You choose every download.** After you approve, the bot lists what Radarr or Sonarr finds. Nothing downloads until you tap a release. ⭐ marks the one they rank best, and ⚠️ the ones outside your rules.
+- **Request from the chat.** Tap 🔍 Search, type a title and tap it to request it. You see what's already in the library or requested.
+- **Know if it's out yet.** Each request shows the film's first digital release date in any country, or when the seasons air, if TMDB has the date.
+- **Nothing gets forgotten.** Tap 🔔 Remind me, and the bot writes again a week after a film's digital release, or two days after each episode airs. ℹ️ Status lists what's waiting.
+- **Shows, season by season.** Each season has its own search. Whole seasons come first, and you can pick several episodes from one list.
 - **Small and closed.** A few short Python files with no other packages. It opens no ports and obeys only your Telegram account.
 
-## What you need
+### Works nicely with Vesty
+
+[Vesty](https://vesty.tv) is my ad-free home screen for Android TV and Google TV, for Plex libraries, coming soon to Google Play. Ask for a title from the sofa and Vesty sends the request to your Seerr, where Greenlightarr picks it up for you to approve. I haven't tested the two together yet. Vesty is optional: Greenlightarr works with any request that reaches Seerr.
+
+## Install
+
+You need:
 
 - Seerr, Radarr and Sonarr, already working with your indexers and download client. All three are required.
 - Docker with Compose, or Python 3.13.
 - A Telegram account.
 
 Tested with Seerr 3.5.2, Radarr 7.1.1 and Sonarr 5.0.0. Overseerr and Jellyseerr have not been tested.
-
-## Set it up
 
 ### 1. Prepare Seerr
 
@@ -52,7 +52,14 @@ Tested with Seerr 3.5.2, Radarr 7.1.1 and Sonarr 5.0.0. Overseerr and Jellyseerr
 1. In Telegram, open **@BotFather**, send `/newbot` and follow the steps. It gives you a token.
 2. Open your new bot and press **Start**. A bot can't write to you before that.
 
-If Seerr already sends you Telegram messages, you can use that same bot. Then turn off "Request Pending Approval" in Seerr's Telegram notifications, or every request arrives twice. Don't share the token with any other program that *reads* messages: Telegram allows only one.
+<details>
+<summary>Does Seerr already send you Telegram messages?</summary>
+
+<br>
+
+You can use that same bot. Then turn off "Request Pending Approval" in Seerr's Telegram notifications, or every request arrives twice. Don't share the token with any other program that *reads* messages: Telegram allows only one.
+
+</details>
 
 ### 3. Fill in the settings
 
@@ -69,9 +76,10 @@ Edit `.env`:
 |---|---|
 | `TELEGRAM_BOT_TOKEN` | The message from @BotFather |
 | `TELEGRAM_OWNER_ID` | Leave `1` for now; see step 4 |
-| `SEERR_URL`, `RADARR_URL`, `SONARR_URL` | The address you open each one at, with its port, and its URL base if it has one |
+| `SEERR_URL`<br>`RADARR_URL`<br>`SONARR_URL` | The address you open each one at, with its port, and its URL base if it has one |
 | `SEERR_API_KEY` | Seerr: Settings → General |
-| `RADARR_API_KEY`, `SONARR_API_KEY` | Radarr and Sonarr: Settings → General → Security |
+| `RADARR_API_KEY`<br>`SONARR_API_KEY` | Radarr and Sonarr: Settings → General → Security |
+| `TZ` | Optional. Your time zone, such as `Europe/London`, so reminders arrive from 9:00 there and not in UTC |
 
 Inside Docker, `localhost` means the bot's own container. Use your server's address, or the service names if they all share a Docker network.
 
@@ -96,18 +104,62 @@ Put that number in `TELEGRAM_OWNER_ID` and run `docker compose up -d` again. Mak
 2. Request a title in Seerr from an account without auto-approve. The question arrives within about 30 seconds.
 3. Approve it and pick a release. It should appear in your download client.
 
+<details>
+<summary><b>Run it without Docker</b></summary>
+
+<br>
+
+```bash
+set -a; . ./.env; set +a
+STATE_FILE=./state.json python3 -m greenlightarr
+```
+
+</details>
+
+<details>
+<summary><b>Update to the latest version</b></summary>
+
+<br>
+
+```bash
+git pull
+docker compose up -d --build
+```
+
+</details>
+
 ## Good to know
 
+- **Limits.** Each search for releases and each download counts towards your indexer's limits. Looking up a title doesn't, as it only asks Seerr.
+- **Old lists.** Radarr and Sonarr forget a search after about 30 minutes. A tap on an older list downloads nothing and offers a new search.
+- **One owner.** One private chat, and messages in English only.
+
+<details>
+<summary><b>More about requests</b></summary>
+
+<br>
+
 - Requests approved before the first start are left alone. Requests still pending are announced.
-- Requests that Seerr approves at once, such as an admin's own, only get a "Find releases" button.
+- Requests that Seerr approves at once, such as an admin's own, skip the question: the message goes straight to the search buttons.
 - A title requested from Telegram is requested in the name of Seerr's admin account, which owns the API key, so Seerr usually approves it at once. For a show, every season that isn't requested yet is requested.
-- Looking up a title searches Seerr, not your indexers, so it doesn't count towards their limits.
-- Radarr and Sonarr forget a search after about 30 minutes. A tap on an older list downloads nothing and offers a new search.
-- Each search and download counts towards your indexer's limits.
-- A request you haven't approved stays pending in Seerr while it waits for a reminder.
-- Reminders arrive from 9:00 in the container's time zone, which is UTC unless you set `TZ` in `.env`, such as `TZ=Europe/London`.
+- When you look up a title, ✅ means in the library, 🟡 partly there, ⏳ requested and ➕ can be requested.
+- The same message is updated along the way, and changes to ✅ once the title is in your library.
 - The bot remembers its messages in `state.json`, in the `data` volume. It holds titles and who requested them, but no keys.
-- One owner, one private chat, and messages in English only.
+
+</details>
+
+<details>
+<summary><b>More about dates and reminders</b></summary>
+
+<br>
+
+- The dates come from TMDB through Seerr, and some are missing. 🔜 marks a film that isn't on digital yet.
+- With no date, the bot checks every day and asks you now and then whether to keep waiting.
+- If a film is already out but you found no good release, pick 3 days, a week or a month.
+- Reminders never search by themselves. They arrive from 9:00, in the time zone set in `TZ`.
+- A request you haven't approved stays pending in Seerr while it waits for a reminder.
+
+</details>
 
 ## Problems
 
@@ -119,20 +171,6 @@ Put that number in `TELEGRAM_OWNER_ID` and run `docker compose up -d` again. Mak
 | `Telegram: error 409` | Another program is reading messages with the same token |
 | "It hasn't reached Radarr" | Seerr isn't connected to Radarr, or Radarr isn't its default server |
 | "Already downloading" right after approving | "Enable Automatic Search" is still on in Seerr |
-
-## Without Docker
-
-```bash
-set -a; . ./.env; set +a
-STATE_FILE=./state.json python3 -m greenlightarr
-```
-
-## Update
-
-```bash
-git pull
-docker compose up -d --build
-```
 
 ## Develop
 
@@ -148,4 +186,4 @@ Greenlightarr doesn't host, find or share any content. It only passes your choic
 
 ## License
 
-[MIT](LICENSE). Not affiliated with Seerr, Radarr, Sonarr or Telegram.
+[MIT](LICENSE). Not affiliated with Seerr, Radarr, Sonarr, Plex or Telegram.
