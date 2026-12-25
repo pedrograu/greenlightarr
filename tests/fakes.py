@@ -65,6 +65,8 @@ class World:
         self.season_releases = [season_release(1)]
         self.season_searches = []
         self.episodes_filed = set()
+        self.history = []
+        self.files = {}  # episode number -> the ID of its file
         self.fail = {}
         self.bad_posters = False
         self.reaches_radarr = True
@@ -234,12 +236,28 @@ class World:
             ]},
         ]
 
+    def filed(self, number, episodes):
+        """Sonarr sent release `number` and filed these episodes from it, newest first as it does."""
+        for n in episodes:
+            self.episodes_filed.add(n)
+            self.files[n] = 100 * number + n
+            event = {"episodeId": 500 + n, "downloadId": f"HASH{number}"}
+            self.history = [
+                {**event, "eventType": "downloadFolderImported", "data": {"fileId": str(self.files[n])}},
+                *self.history,
+                {**event, "eventType": "grabbed", "data": {"guid": f"guid-{number}"}},
+            ]
+
     def sonarr(self, method, path, query, body):
         if path == "/api/v3/series":
             return 200, self.series
         if path == "/api/v3/episode":
-            return 200, [{"episodeNumber": n, "hasFile": n in self.episodes_filed}
+            return 200, [{"id": 500 + n, "episodeNumber": n, "hasFile": n in self.episodes_filed,
+                          "episodeFileId": self.files.get(n, 0)}
                          for n in range(1, 11)]
+        if path == "/api/v3/history/series":
+            assert query == {"seriesId": "3", "seasonNumber": "1"} or not self.history
+            return 200, self.history
         if path == "/api/v3/queue/details":
             assert query["seriesId"] == "3"
             return 200, self.season_queue

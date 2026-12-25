@@ -20,7 +20,7 @@
 
 ## What it does
 
-- **You choose every download.** After you approve, the bot lists what Radarr or Sonarr finds. Nothing downloads until you tap a release. ⭐ marks the one they rank best, and ⚠️ the ones outside your rules.
+- **You choose every download.** After you approve, the bot lists what Radarr or Sonarr finds. Nothing downloads until you tap a release. ⭐ marks the one they rank best, ⚠️ the ones outside your rules and ✅ the one you already have.
 - **Request from the chat.** Tap 🔍 Search, type a title and tap it to request it. You see what's already in the library or requested.
 - **Know if it's out yet.** Each request shows the film's first digital release date in any country, or when the seasons air, if TMDB has the date.
 - **Nothing gets forgotten.** Tap 🔔 Remind me, and the bot writes again a week after a film's digital release, or two days after each episode airs. ℹ️ Status lists what's waiting.
