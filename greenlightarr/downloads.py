@@ -8,7 +8,7 @@ from .api import ApiError, log
 from .chat import short
 from .dates import season_name
 from .releases import (
-    button_label, covers, describe_page, gigabytes, usable_for_film, usable_for_season,
+    button_label, covers, describe_page, gigabytes, on_disk, usable_for_film, usable_for_season,
 )
 
 ARRIVAL_WAIT = 60
@@ -107,10 +107,17 @@ class Downloads:
                 [("🔍 Search anyway", "search", season, "anyway"), ("Back", "leave")],
             )
             return None
-        log(f"Request {key}: searching season {season}")
-        # Without both, Sonarr would fetch the tracker's whole feed instead.
         query = {"seriesId": int(series_id), "seasonNumber": int(season)}
+        # Before the search, so that a failure here doesn't waste one.
+        owned = on_disk(
+            self.sonarr.call("GET", "/api/v3/history/series", query),
+            self.sonarr.call("GET", "/api/v3/episode", query),
+        )
+        log(f"Request {key}: searching season {season}")
+        # Without both filters, Sonarr would fetch the tracker's whole feed instead.
         releases = self.sonarr.call("GET", "/api/v3/release", query, timeout=180)
+        for release in releases:
+            release["on_disk"] = release["guid"] in owned
         return usable_for_season(releases, series_id, season)
 
     def find_season(self, key, season):
@@ -141,7 +148,10 @@ class Downloads:
             return
         season, releases = self.found[key]
         page = list(enumerate(releases))[start : start + PAGE_SIZE]
-        buttons = [(button_label(i + 1, r), "get", i) for i, r in page if not r.get("sent")]
+        buttons = [
+            (button_label(i + 1, r), "get", i)
+            for i, r in page if not (r.get("sent") or r.get("on_disk"))
+        ]
         following = start + PAGE_SIZE
         if following < len(releases):
             buttons.append((f"Show more ({len(releases) - following})", "more", following))

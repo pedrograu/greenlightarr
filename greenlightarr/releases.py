@@ -36,10 +36,41 @@ def describe(number, release, length=150):
     lines.append(f"<i>{html.escape(short(release.get('title') or '', length))}</i>")
     if release.get("sent"):
         lines.append("⬇️ Downloading")
+    elif release.get("on_disk"):
+        lines.append("✅ Downloaded")
     elif release.get("rejected"):
-        reason = (release.get("rejections") or ["outside your rules"])[0]
-        lines.append(f"⚠️ {html.escape(short(reason, min(length, 120)))}")
+        lines.append(f"⚠️ {html.escape(short(warning(release), min(length, 120)))}")
     return "\n".join(lines)
+
+
+def warning(release):
+    """Having another version matters least, and Radarr and Sonarr take a long sentence to say it."""
+    reasons = release.get("rejections") or ["outside your rules"]
+    others = [reason for reason in reasons if not reason.startswith("Existing file")]
+    return others[0] if others else "Have another version"
+
+
+def on_disk(history, episodes):
+    """The guids of the releases that the files on disk came from.
+
+    Quality and size can't tell two releases apart, but Sonarr's history can: it links each file
+    to its download, and each download to the release that was sent. A season pack counts while
+    every episode it brought is still the one on disk.
+    """
+    sent = {
+        event["downloadId"]: event["data"].get("guid")
+        for event in history if event["eventType"] == "grabbed" and event.get("downloadId")
+    }
+    files = {episode["id"]: str(episode["episodeFileId"]) for episode in episodes if episode["hasFile"]}
+    brought, kept = {}, {}
+    for event in history:
+        guid = sent.get(event.get("downloadId"))
+        if guid and event["eventType"] == "downloadFolderImported":
+            episode = event["episodeId"]
+            brought.setdefault(guid, set()).add(episode)
+            if event["data"].get("fileId") == files.get(episode, ""):
+                kept.setdefault(guid, set()).add(episode)
+    return {guid for guid in kept if kept[guid] == brought[guid]}
 
 
 def describe_page(title, page):

@@ -55,7 +55,7 @@ class DownloadsTest(BotCase):
         self.tap("Search again")
         self.assertEqual(2, self.world.count(*SEARCH))
 
-    def test_no_search_if_already_downloading_or_in_library(self):
+    def test_no_search_if_already_downloading(self):
         self.world.queue = [{"id": 1}]
         self.request_and_approve()
         self.assertIn("Already downloading", self.last()["text"])
@@ -152,6 +152,60 @@ class DownloadsTest(BotCase):
             ["⭐ 1 · Full season", "2 · E01", "⚠️ 3 · Full season", "⚠️ 4 · Seasons 1-3", "Back"],
             [" · ".join(b.split(" · ")[:2]) for b in self.buttons()],
         )
+
+    def test_release_on_disk_is_marked_and_not_offered(self):
+        cutoff = "Existing file meets cutoff: 1080p and 2160p (HDTV-1080p, WEBDL-1080p, Bluray-1080p)"
+        had = {"rejected": True, "rejections": [cutoff]}
+        self.world.add_series(files=1)
+        self.world.season_releases = [
+            season_release(1, [1], **had), season_release(2, [1], **had),
+            season_release(3, [1], rejected=True, rejections=[cutoff, "Not enough seeders: 0"]),
+            season_release(4, [2]),
+        ]
+        self.world.filed(1, [1])
+        self.approve_show()
+        rows = self.last()["text"].split("\n\n")[-4:]
+        self.assertEqual(
+            ["<i>Dune.Part.Two.4&lt;x&gt;</i>", "✅ Downloaded", "⚠️ Have another version",
+             "⚠️ Not enough seeders: 0"],
+            [row.split("\n")[-1] for row in rows],
+        )
+        self.assertEqual(["⭐ 1 · E02", "⚠️ 3 · E01", "⚠️ 4 · E01", "Back"],
+                         [" · ".join(b.split(" · ")[:2]) for b in self.buttons()])
+        self.tap("3 ·")
+        self.assertEqual("guid-2", self.world.grabbed[0]["guid"])
+
+    def test_replaced_release_is_offered_again(self):
+        self.world.add_series(files=1)
+        self.world.season_releases = [season_release(1, [1]), season_release(2, [1])]
+        self.world.filed(1, [1])
+        self.world.filed(2, [1])
+        self.approve_show()
+        self.assertEqual(1, self.last()["text"].count("✅ Downloaded"))
+        self.assertTrue(self.last()["text"].endswith("✅ Downloaded"))
+        self.assertTrue(self.buttons()[0].startswith("⭐ 1 · E01"))
+        self.assertEqual(2, len(self.buttons()))
+
+    def test_season_pack_is_on_disk_until_an_episode_is_replaced(self):
+        self.world.add_series(files=3)
+        self.world.season_releases = [season_release(1), season_release(2, [3])]
+        self.world.filed(1, [1, 2, 3])
+        self.approve_show()
+        self.assertEqual(1, self.last()["text"].count("✅ Downloaded"))
+        self.assertTrue(self.buttons()[0].startswith("2 · E03"))
+        self.tap("Back")
+        self.world.filed(2, [3])
+        self.tap("Season 1")
+        self.assertTrue(self.last()["text"].endswith("✅ Downloaded"))
+        self.assertTrue(self.buttons()[0].startswith("⭐ 1 · Full season"))
+
+    def test_film_in_the_library_is_not_searched(self):
+        self.world.reaches_radarr = False
+        self.world.movies[693134] = {"id": 7, "hasFile": True}
+        self.request_and_approve()
+        self.assertIn("✅ Already in the library.", self.last()["text"])
+        self.assertEqual([], self.buttons())
+        self.assertEqual(0, self.world.count(*SEARCH))
 
     def test_film_is_marked_once_in_the_library(self):
         self.request_and_approve()
