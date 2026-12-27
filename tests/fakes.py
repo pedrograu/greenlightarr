@@ -17,7 +17,7 @@ SONARR_KEY = "fake-sonarr-key"
 
 def release(number, quality="WEBDL-1080p", rejected=False, allowed=True, movie=7):
     return {
-        "guid": f"guid-{number}", "indexerId": 1, "title": f"Dune.Part.Two.{number}<x>",
+        "guid": f"guid-{number}", "indexerId": 1, "indexer": "Paper Tracker", "title": f"Dune.Part.Two.{number}<x>",
         "quality": {"quality": {"name": quality}}, "size": number * 10**9, "seeders": 10 + number,
         "languages": [{"name": "Spanish"}, {"name": "English"}], "mappedMovieId": movie,
         "rejected": rejected, "rejections": ["Not wanted"] if rejected else [],
@@ -68,7 +68,6 @@ class World:
         self.episodes_filed = set()
         self.sonarr_days = {}  # episode number -> its air day, if it isn't long ago
         self.history = []
-        self.files = {}  # episode number -> the ID of its file
         self.fail = {}
         self.bad_posters = False
         self.reaches_radarr = True
@@ -252,16 +251,17 @@ class World:
         ]
 
     def filed(self, number, episodes):
-        """Sonarr sent release `number` and filed these episodes from it, newest first as it does."""
-        for n in episodes:
-            self.episodes_filed.add(n)
-            self.files[n] = 100 * number + n
-            event = {"episodeId": 500 + n, "downloadId": f"HASH{number}"}
-            self.history = [
-                {**event, "eventType": "downloadFolderImported", "data": {"fileId": str(self.files[n])}},
-                *self.history,
-                {**event, "eventType": "grabbed", "data": {"guid": f"guid-{number}"}},
-            ]
+        """Sonarr sent release `number` and filed these episodes from it."""
+        self.sent(number, episodes, "downloadFolderImported")
+        self.episodes_filed.update(episodes)
+
+    def sent(self, number, episodes, *results):
+        """Sonarr's history of release `number`, newest first as Sonarr gives it."""
+        for event in ("grabbed", *results):
+            for n in episodes:
+                data = {"guid": f"guid-{number}"} if event == "grabbed" else {}
+                self.history.insert(0, {"episodeId": 500 + n, "downloadId": f"HASH{number}",
+                                        "eventType": event, "data": data})
 
     def sonarr(self, method, path, query, body):
         if path == "/api/v3/series":
@@ -271,7 +271,7 @@ class World:
             return 200, [s for s in self.known_shows if s["tvdbId"] == tvdb]
         if path == "/api/v3/episode":
             return 200, [{"id": 500 + n, "episodeNumber": n, "hasFile": n in self.episodes_filed,
-                          "episodeFileId": self.files.get(n, 0), "airDate": day,
+                          "airDate": day,
                           "airDateUtc": day and f"{day}T20:00:00Z"}
                          for n in range(1, 11)
                          for day in [self.sonarr_days.get(n, "1994-09-19")]]

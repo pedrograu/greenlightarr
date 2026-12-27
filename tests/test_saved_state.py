@@ -125,7 +125,7 @@ class SavedStateTest(BotCase):
         self.assertIn("🔵 <b>New episode: E02</b>\n✅ E01", self.last()["text"])
         self.world.season_releases = [season_release(2, [2], season=2)]
         self.tap("Find E02")
-        self.assertIn("⭐ E02", self.buttons()[0])
+        self.assertIn("⭐ 1 · E02", self.buttons()[0])
 
     def test_show_waiting_for_approval_and_an_episode(self):
         self.load(show("waiting", f"🔔 {NEXT}", ("📅 Change", "times"), ("✅ Approve now", "approve"),

@@ -27,7 +27,7 @@ class ChatTest(BotCase):
         self.request_and_approve()
         self.assertIn("photo", self.last())
         self.assertEqual(5, self.last()["text"].count("⚠️"))
-        self.assertIn("Spanish, Spanish +18", self.buttons()[0])
+        self.assertIn("Spanish, Spanish +18", self.last()["text"])
         self.assertEqual(1, len(self.world.messages))
 
     def test_poster_telegram_cannot_use(self):

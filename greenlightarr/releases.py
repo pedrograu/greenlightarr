@@ -1,5 +1,6 @@
 """Which of the releases found are usable, and how each one is described."""
 
+import html
 import re
 
 from .chat import short
@@ -48,27 +49,22 @@ def warning(release):
     return next((reason for reason in reasons if not reason.startswith(HAVE_FILE)), "")
 
 
-def on_disk(history, episodes):
-    """The guids of the releases that the files on disk came from.
+def downloaded(history, episodes):
+    """The guids of the releases that already brought files, even if later ones replaced them.
 
-    Quality and size can't tell two releases apart, but Sonarr's history can: it links each file
-    to its download, and each download to the release that was sent. A season pack counts while
-    every episode it brought is still the one on disk.
+    Sonarr's history links each import to its download, and each download to the release sent.
+    One counts while every episode it brought has a file, whichever release that came from.
     """
-    sent = {
-        event["downloadId"]: event["data"].get("guid")
-        for event in history if event["eventType"] == "grabbed" and event.get("downloadId")
-    }
-    files = {episode["id"]: str(episode["episodeFileId"]) for episode in episodes if episode["hasFile"]}
-    brought, kept = {}, {}
+    sent, brought = {}, {}
     for event in history:
-        guid = sent.get(event.get("downloadId"))
-        if guid and event["eventType"] == "downloadFolderImported":
-            episode = event["episodeId"]
-            brought.setdefault(guid, set()).add(episode)
-            if event["data"].get("fileId") == files.get(episode, ""):
-                kept.setdefault(guid, set()).add(episode)
-    return {guid for guid in kept if kept[guid] == brought[guid]}
+        if event["eventType"] == "grabbed" and event.get("downloadId"):
+            sent.setdefault(event["downloadId"], set()).add(event["data"].get("guid"))
+    for event in history:
+        if event["eventType"] == "downloadFolderImported":
+            for guid in sent.get(event.get("downloadId"), ()):
+                brought.setdefault(guid, set()).add(event["episodeId"])
+    files = {episode["id"] for episode in episodes if episode.get("hasFile")}
+    return {guid for guid, some in brought.items() if some <= files}
 
 
 def episode_numbers(release):
@@ -83,22 +79,85 @@ def facts(release):
     return " · ".join(filter(None, [covers(release), quality_name(release), size]))
 
 
-def button_label(release, best=False):
+def is_best(number, release):
     """Radarr and Sonarr rank their best release first, and the lists keep that order."""
-    mark = "⚠️ " if warning(release) else "⭐ " if best else ""
-    return f"{mark}{facts(release)} · {language_names(release)}"
+    return number == 1 and not warning(release)
 
 
-def warnings(releases):
-    """A line for each reason, naming its releases unless all share it."""
-    reasons = {}
-    for release in releases:
-        reasons.setdefault(short(warning(release), 60), []).append(facts(release))
-    if len(reasons) == 1:
-        return [f"⚠️ {reason}" for reason in reasons if reason]
-    return [
-        f"⚠️ {short('; '.join(names), 60)}: {reason}" for reason, names in reasons.items() if reason
-    ]
+def button_label(number, release, stars=False):
+    mark = "⚠️ " if warning(release) else "⭐ " if stars and is_best(number, release) else ""
+    return f"{mark}{number} · {facts(release)}"
+
+
+def tracker_name(release):
+    """Without what tools add at the end, as in "Some Tracker (API) (Prowlarr)"."""
+    name = release.get("indexer") or ""
+    return short(re.sub(r"(\s*\([^()]*\))+\s*$", "", name) or name, 40)
+
+
+def page_link(release):
+    """The release's page on its tracker, or None.
+
+    The other addresses can carry the owner's personal key, so nothing equal to them will do.
+    """
+    link = release.get("infoUrl") or ""
+    if link in (release.get("guid"), release.get("downloadUrl")):
+        return None
+    return link if re.fullmatch(r"https?://[^\s/]\S*", link, re.IGNORECASE) else None
+
+
+def describe(number, release, name, best=False):
+    about = " · ".join(filter(None, [
+        facts(release), language_names(release), tracker_name(release)
+    ]))
+    lines = [f"<b>{'⭐ ' if best else ''}{number}.</b> {html.escape(about)}"]
+    link = page_link(release)
+    if name and link:
+        lines.append(f'<a href="{html.escape(link)}">{html.escape(name)}</a>')
+    elif name:
+        lines.append(f"<i>{html.escape(name)}</i>")
+    if warning(release):
+        lines.append(f"⚠️ {html.escape(short(warning(release), 60))}")
+    return "\n".join(lines)
+
+
+# What the names of a list have in common: the title, then the episode or the film's year.
+REPEATED = [
+    re.compile(rf".*?\b({which})\b\W*(?=\w)", re.IGNORECASE)
+    for which in (r"S\d+([ .-]?E\d+)*|\d{1,2}x\d{2,3}", r"(19|20)\d\d")
+]
+
+
+def own_parts(names):
+    """Each name without what it repeats, or whole if another would then look the same."""
+    parts = []
+    for name in names:
+        start = next(filter(None, (pattern.match(name) for pattern in REPEATED)), None)
+        parts.append(f"…{name[start.end():]}" if start else name)
+    return [part if parts.count(part) == 1 else name for name, part in zip(names, parts)]
+
+
+def describe_page(heading, numbered, fits, stars=False):
+    """The text for the first releases of (number, release), and how many of them it holds.
+
+    The names are what tells releases apart. So if they don't all fit, there are fewer, then they
+    lose what they repeat, and only a name that doesn't fit by itself loses its end.
+    """
+    def text(names):
+        releases = [
+            describe(*each, name, best=stars and is_best(*each))
+            for each, name in zip(numbered, names)
+        ]
+        return "\n\n".join([heading, *releases])
+
+    full = [release.get("title") or "" for _, release in numbered]
+    own = own_parts(full)
+    most = len(numbered)
+    choices = [full[:count] for count in range(most, min(3, most) - 1, -1)]
+    choices += [own[:count] for count in range(most, 0, -1)]
+    choices += [[short(own[0], length)] for length in range(len(own[0]) - 1, 0, -1)]
+    names = next((names for names in choices if fits(text(names))), choices[-1])
+    return text(names), len(names)
 
 
 def usable_for_film(releases, movie_id):

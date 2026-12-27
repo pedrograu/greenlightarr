@@ -8,8 +8,8 @@ from .api import ApiError, log
 from .chat import short
 from .dates import episode_list, episode_names, has_aired, next_dates, read_date, season_name
 from .releases import (
-    button_label, covers, episode_numbers, facts, gigabytes, on_disk, usable_for_film,
-    usable_for_season, warnings,
+    button_label, covers, describe_page, downloaded, episode_numbers, facts, gigabytes,
+    usable_for_film, usable_for_season,
 )
 from .requests import APPROVED, FAILED, LATER, PENDING, READY
 
@@ -158,12 +158,12 @@ class Downloads:
             return None
         query = {"seriesId": int(series_id), "seasonNumber": int(season)}
         # Before the search, so that a failure here doesn't waste one.
-        owned = on_disk(self.sonarr.call("GET", "/api/v3/history/series", query), episodes)
+        had = downloaded(self.sonarr.call("GET", "/api/v3/history/series", query), episodes)
         log(f"Request {key}: searching season {season}")
         # Without both filters, Sonarr would fetch the tracker's whole feed instead.
         releases = self.sonarr.call("GET", "/api/v3/release", query, timeout=180)
         for release in releases:
-            release["on_disk"] = release["guid"] in owned
+            release["had"] = release["guid"] in had
         return {
             "releases": usable_for_season(releases, series_id, season),
             "have": have, "missing": missing,
@@ -297,8 +297,11 @@ class Downloads:
         found = self.found[key]
         season = found["season"]
         new, others = self.offered(found)
-        other = bool(others) and (other or not new and not found["missing"])
+        other = season is not None and (other or not new and not found["missing"])
         rows = others if other else new
+        if other and not rows and found["releases"]:
+            self.no_other_versions(key, found, new)
+            return
         covered = short(episode_list(found["have"] | self.coming(found)), 25)
         label = f"🔁 Other versions of {covered}" if covered else "🔁 Other versions"
         versions = [(label, "more", 0, "other")] if others else []
@@ -307,12 +310,22 @@ class Downloads:
             return
         start = start if start < len(rows) else 0
         found["view"] = start, other
-        page = rows[start : start + PAGE_SIZE]
+        where = f"{season_name(season)} · " if season is not None else ""
+        sent = [r for r in found["releases"] if r.get("sent")]
+        heading = "\n".join([
+            f"🔵 <b>{where}{'Other versions' if other else 'Pick a release'}</b>",
+            *self.episode_lines(found),
+            *[f"⬇️ {html.escape(short(facts(r), 60))}" for r in sent[-PAGE_SIZE:]],
+        ])
+        page = [(n + 1, *rows[n]) for n in range(start, min(start + PAGE_SIZE, len(rows)))]
+        text, shown = describe_page(
+            heading, [(n, r) for n, _, r in page], lambda text: self.chat.fits(key, text),
+            stars=not other,
+        )
         buttons = [
-            (button_label(r, best=not other and n == start == 0), "get", i)
-            for n, (i, r) in enumerate(page, start)
+            (button_label(n, r, stars=not other), "get", i) for n, i, r in page[:shown]
         ]
-        following = start + PAGE_SIZE
+        following = start + shown
         view = ["other"] if other else []
         if following < len(rows):
             buttons.append((f"Show more ({len(rows) - following})", "more", following, *view))
@@ -321,26 +334,29 @@ class Downloads:
         if other and new:
             buttons.append(("Back to the new ones", "more", 0))
         buttons += [*([] if other else versions), LATER, *self.way_back(key)]
-        where = f"{season_name(season)} · " if season is not None else ""
-        lines = [f"🔵 <b>{where}{'Other versions' if other else 'Pick a release'}</b>"]
-        lines += self.episode_lines(found)
-        notes = [f"⬇️ {facts(r)}" for r in found["releases"] if r.get("sent")][-PAGE_SIZE:]
-        if other:
-            on_disk_now = [r for r in found["releases"] if r.get("on_disk")]
-            notes += [f"On disk: {facts(r)}" for r in on_disk_now[:PAGE_SIZE]]
-        notes += warnings([r for _, r in page])
-        self.chat.show(key, "choosing", "\n".join(lines + [html.escape(n) for n in notes]), buttons)
+        self.chat.show(key, "choosing", text, buttons)
+
+    def no_other_versions(self, key, found, new):
+        lines = ["✅ <b>No other versions</b>"]
+        if len(self.entries[key]["seasons"]) > 1:
+            lines.append(season_name(found["season"]))
+        back = ("more", 0) if new or found["missing"] else ("leave",)
+        self.chat.show(
+            key, "approved", "\n".join(lines + self.episode_lines(found)), [("Back", *back)]
+        )
 
     def coming(self, found):
         """The episodes sent from this list."""
         return {n for r in found["releases"] if r.get("sent") for n in episode_numbers(r)}
 
     def offered(self, found):
-        """The releases that can still be picked, by whether they bring an episode not on disk."""
+        """The releases that can still be picked, by whether they bring an episode not on disk.
+
+        Not the ones downloaded before, even if another has replaced them."""
         coming = self.coming(found)
         new, others = [], []
         for index, release in enumerate(found["releases"]):
-            if release.get("sent") or release.get("on_disk"):
+            if release.get("sent") or release.get("had"):
                 continue
             episodes = set(episode_numbers(release))
             brings = episodes - found["have"] if episodes else found["missing"]
