@@ -171,45 +171,103 @@ class DownloadsTest(BotCase):
             [b.split(" · ")[0] for b in self.buttons()],
         )
 
-    def test_release_on_disk_is_marked_and_not_offered(self):
+    def test_only_missing_episodes_are_offered(self):
         cutoff = "Existing file meets cutoff: 1080p and 2160p (HDTV-1080p, WEBDL-1080p, Bluray-1080p)"
         had = {"rejected": True, "rejections": [cutoff]}
-        self.world.add_series(files=1)
+        self.world.add_series()
+        self.world.sonarr_days = {n: "2999-01-03" for n in range(4, 11)}
         self.world.season_releases = [
             season_release(1, [1], **had), season_release(2, [1], **had),
-            season_release(3, [1], rejected=True, rejections=[cutoff, "Not enough seeders: 0"]),
-            season_release(4, [2]),
+            season_release(3, [2], rejected=True, rejections=[cutoff, "German & English wanted"]),
+            season_release(4, [3]), season_release(5, **had),
+            season_release(6, [2, 3], rejected=True, rejections=["Wrong <language>"]),
         ]
-        self.world.filed(1, [1])
+        self.world.filed(1, [1, 2])
         self.approve_show()
-        self.assertIn("\n✅ E01 · 1080p · 1.0 GB\n⚠️ E01 · 1080p · 3.0 GB: Not enough seeders: 0",
-                      self.last()["text"])
-        self.assertEqual(["E01 · 1080p · 2.0 GB", "E02 · 1080p · 4.0 GB", "⚠️ E01 · 1080p · 3.0 GB"],
-                         [b.rsplit(" · ", 1)[0] for b in self.buttons()[:-1]])
+        self.assertTrue(self.last()["text"].endswith(
+            "</b>\n🔵 <b>Season 1 · Pick a release</b>\n✅ E01, E02\n🆕 E03\n"
+            "⚠️ E02+E03 · 1080p · 6.0 GB: Wrong &lt;language&gt;"))
+        self.assertEqual(
+            ["⭐ Full season · 1080p · 5.0 GB", "E03 · 1080p · 4.0 GB", "⚠️ E02+E03 · 1080p · 6.0 GB",
+             "🔁 Other versions of E01, E02"], [b.split(" · Spanish")[0] for b in self.buttons()[:-1]])
+
+        self.tap("Other versions")
+        self.assertIn("🔵 <b>Season 1 · Other versions</b>", self.last()["text"])
+        self.assertIn("\n⚠️ E02 · 1080p · 3.0 GB: German &amp; English wanted", self.last()["text"])
+        self.assertEqual(["E01 · 1080p · 2.0 GB", "⚠️ E02 · 1080p · 3.0 GB", "Back to the new ones"],
+                         [b.split(" · Spanish")[0] for b in self.buttons()[:-1]])
         self.tap("2.0 GB")
         self.assertEqual("guid-2", self.world.grabbed[0]["guid"])
+        self.assertEqual("⚠️ E02", self.buttons()[0].split(" · ")[0])
+        self.tap("Back to the new")
+        self.tap("4.0 GB")
+        self.assertIn("⏳ <b>Downloading</b>\n⬇️ Season 1: E01, E03", self.last()["text"])
+        self.assertEqual([1], self.world.season_searches)
 
-    def test_replaced_release_is_offered_again(self):
-        self.world.add_series(files=1)
-        self.world.season_releases = [season_release(1, [1]), season_release(2, [1])]
-        self.world.filed(1, [1])
-        self.world.filed(2, [1])
+    def test_other_versions_in_several_pages(self):
+        self.world.add_series()
+        self.world.episodes_filed = {1}
+        self.world.season_releases = [season_release(n, [1]) for n in range(1, 8)]
         self.approve_show()
-        self.assertTrue(self.last()["text"].endswith("\n✅ E01 · 1080p · 2.0 GB"))
-        self.assertTrue(self.buttons()[0].startswith("⭐ E01"))
-        self.assertEqual(2, len(self.buttons()))
+        self.assertIn("🔴 <b>Season 1 · No releases found</b>\n✅ E01\n🆕 E02-E10", self.last()["text"])
+        self.assertEqual(["🔔 Later", "🔄 Search again", "🔁 Other versions of E01"], self.buttons())
+        self.tap("Other versions")
+        self.assertNotIn("⭐", self.buttons()[0])
+        self.tap("Show more (2)")
+        self.world.fail[GRAB] = (409, {})
+        self.tap("7.0 GB")
+        self.world.fail.clear()
+        self.tap("Back to the list")
+        self.tap("7.0 GB")
+        self.assertIn("E01 · 1080p · 6.0 GB", self.buttons()[0])
+        self.assertEqual(1, len(self.world.season_searches))
 
-    def test_season_pack_is_on_disk_until_an_episode_is_replaced(self):
-        self.world.add_series(files=3)
-        self.world.season_releases = [season_release(1), season_release(2, [3])]
-        self.world.filed(1, [1, 2, 3])
+    def test_every_episode_so_far_is_on_disk(self):
+        self.set_clock("2026-12-27")
+        self.world.add_series()
+        self.world.sonarr_days = {n: None for n in range(4, 11)} | {3: "2027-01-03"}
+        self.world.episodes_filed = {1, 2}
+        self.world.season_releases = [season_release(1, [1])]
+        self.world.titles[("tv", 4588)]["status"] = "Returning Series"
         self.approve_show()
-        self.assertTrue(self.last()["text"].endswith("\n✅ Full season · 1080p · 1.0 GB"))
-        self.assertTrue(self.buttons()[0].startswith("E03"))
-        self.world.filed(2, [3])
+        self.assertEqual("<b>ER (1994)</b>\n✅ <b>You have every episode so far</b>\n"
+                         "📅 Next: E03, 3 January 2027", self.last()["text"])
+        self.assertEqual(["🔁 Other versions", "🔔 Later"], self.buttons())
+        self.bot.entries["1"]["follow"] = {"told": "2026-12-25"}
         self.bot.downloads.search("1", 1)
-        self.assertTrue(self.last()["text"].endswith("\n✅ E03 · 1080p · 2.0 GB"))
-        self.assertTrue(self.buttons()[0].startswith("⭐ Full season"))
+        self.assertTrue(self.last()["text"].endswith("\n🔔 Reminder: 5 January 2027"))
+        self.assertEqual(["🔁 Other versions", "🔕 Stop reminders"], self.buttons())
+        self.assertEqual([], self.world.season_searches)
+        self.tap("Other versions")
+        self.assertEqual([1], self.world.season_searches)
+        self.assertIn("E01 · 1080p · 1.0 GB", self.buttons()[0])
+
+    def test_season_that_has_not_started(self):
+        self.world.add_series()
+        self.world.sonarr_days = {n: "2999-01-03" for n in range(1, 11)}
+        self.approve_show(seasons=(1, 2))
+        self.tap("Season 1")
+        self.assertIn("⏳ <b>Not out yet</b>\nSeason 1\n📅 Next: Season 1 E01-E10, 3 January 2999",
+                      self.last()["text"])
+        self.assertEqual([], self.world.season_searches)
+        self.assertEqual(["🔍 Search anyway", "Back"], self.buttons())
+        self.tap("Search anyway")
+        self.assertEqual([1], self.world.season_searches)
+
+    def test_release_on_disk_is_named_and_not_offered(self):
+        self.world.add_series()
+        self.world.season_releases = [season_release(1), season_release(2, [3]), season_release(3, [3])]
+        self.world.filed(1, range(1, 11))
+        self.approve_show()
+        self.assertEqual("🔁 Other versions", self.buttons()[0])
+        self.tap("Other versions")
+        self.assertTrue(self.last()["text"].endswith("\nOn disk: Full season · 1080p · 1.0 GB"))
+        self.assertEqual(3, len(self.buttons()))
+        self.assertIn("E03 · 1080p · 2.0 GB", self.buttons()[0])
+        self.world.filed(2, [3])  # so the pack is no longer whole
+        self.bot.downloads.search("1", 1, "other")
+        self.assertTrue(self.last()["text"].endswith("\nOn disk: E03 · 1080p · 2.0 GB"))
+        self.assertIn("Full season", self.buttons()[0])
 
     def test_film_in_the_library_is_not_searched(self):
         self.world.reaches_radarr = False
@@ -250,12 +308,14 @@ class DownloadsTest(BotCase):
         self.world.season_releases = [season_release(1, [1]), season_release(2, [1]),
                                       season_release(3, [3, 4])]
         self.approve_show()
-        for label in ("1.0 GB", "2.0 GB", "3.0 GB"):
-            self.tap(label)
+        self.tap("1.0 GB")
+        self.assertIn("🔁 Other versions of E01", self.buttons())
         self.world.episodes_filed = {1, 3}
         self.bot.downloads.check()
         self.assertIn("Pick a release", self.last()["text"])
-        self.tap("Back")
+        self.assertIn("\n⬇️ E01 · 1080p · 1.0 GB", self.last()["text"])
+        self.tap("3.0 GB")
+        self.assertIn("⏳ <b>Downloading</b>\n⬇️ Season 1: E01, E03+E04", self.last()["text"])
         self.bot.downloads.check()
         self.assertIn("✅ Season 1: E01\n⬇️ Season 1: E03+E04", self.last()["text"])
         self.assertEqual(["🔍 Season 1"], self.buttons())
@@ -281,9 +341,11 @@ class DownloadsTest(BotCase):
         self.assertEqual(["🔔 Later", "🔄 Try again"], self.buttons())
 
     def test_season_already_in_the_library(self):
-        self.world.add_series(files=10)
+        self.world.add_series()
+        self.world.episodes_filed = set(range(1, 11))
         self.approve_show()
-        self.assertIn("Season 1 is in the library", self.last()["text"])
+        self.assertTrue(self.last()["text"].endswith("✅ <b>You have every episode</b>"))
+        self.assertEqual(["🔁 Other versions"], self.buttons())
         self.assertEqual([], self.world.season_searches)
 
     def test_season_already_downloading_needs_another_tap(self):

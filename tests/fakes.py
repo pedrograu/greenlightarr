@@ -65,6 +65,7 @@ class World:
         self.season_releases = [season_release(1)]
         self.season_searches = []
         self.episodes_filed = set()
+        self.sonarr_days = {}  # episode number -> its air day, if it isn't long ago
         self.history = []
         self.files = {}  # episode number -> the ID of its file
         self.fail = {}
@@ -253,8 +254,10 @@ class World:
             return 200, self.series
         if path == "/api/v3/episode":
             return 200, [{"id": 500 + n, "episodeNumber": n, "hasFile": n in self.episodes_filed,
-                          "episodeFileId": self.files.get(n, 0)}
-                         for n in range(1, 11)]
+                          "episodeFileId": self.files.get(n, 0), "airDate": day,
+                          "airDateUtc": day and f"{day}T20:00:00Z"}
+                         for n in range(1, 11)
+                         for day in [self.sonarr_days.get(n, "1994-09-19")]]
         if path == "/api/v3/history/series":
             assert query == {"seriesId": "3", "seasonNumber": "1"} or not self.history
             return 200, self.history

@@ -8,8 +8,8 @@ from .api import ApiError, log
 from .chat import short
 from .clock import in_days, today
 from .dates import (
-    AFTER_EPISODE, day_name, episode_names, film_dates, film_days, has_ended, next_dates, read_date,
-    show_dates,
+    AFTER_EPISODE, day_name, episode_list, episode_names, film_dates, film_days, has_ended,
+    next_dates, read_date, season_name, show_dates,
 )
 from .downloads import LIST_LIFE
 
@@ -57,13 +57,14 @@ class Reminders:
     def plan(self, key, wait, follow):
         """What to do today, and the text for it: "wait", "remind", "ask" or "over".
 
-        Only asks Seerr, which gets the dates from TMDB, so it never costs a search."""
+        Asks Seerr for the dates, which come from TMDB, and Sonarr for the files. Neither costs
+        a search."""
         entry = self.entries[key]
         details = self.seerr.call("GET", f"/api/v1/{entry['type']}/{int(entry['tmdb'])}")
         # A first date, or a later one, may have come up since the request.
         entry["dates"] = show_dates(details, entry["seasons"]) if follow else film_dates(details)
         if follow:
-            step, text, note = self.plan_show(entry, details, wait, follow)
+            step, text, note = self.plan_show(key, details, wait, follow)
             follow["note"] = note
         else:
             step, text, note = self.plan_film(details, wait)
@@ -83,7 +84,9 @@ class Reminders:
             return "wait", text, day_name(due)
         return self.plan_question(wait, "digital date", dates, cinemas)
 
-    def plan_show(self, entry, details, wait, follow):
+    def plan_show(self, key, details, wait, follow):
+        """Remind only of aired episodes that aren't on disk."""
+        entry = self.entries[key]
         episodes, unknown = self.episodes(entry, details)
         only_season = len(entry["seasons"]) == 1
         told, out = read_date(follow["told"]), in_days(-AFTER_EPISODE)
@@ -92,16 +95,30 @@ class Reminders:
         latest = max((e[0] for e in episodes), default=None)
         # TMDB may list the next episode late, so a season isn't over as soon as its list is.
         fresh = "note" in follow and latest and latest > in_days(-ASK_AGAIN)
+        have = {s: self.downloads.on_file(key, s) for s in {e[1] for e in aired}}
+        # Only from here on, as Sonarr may not have answered and this is tried again.
+        missing = [e for e in aired if e[2] not in have[e[1]]]
         follow["over"] = not coming and (has_ended(details) or not (unknown or fresh))
+        follow["dates"] = None
         if aired:
             follow["told"] = out.isoformat()
-            some = "episodes" if len(aired) > 1 else "episode"
-            names = episode_names(aired, only_season)
-            return "remind", f"🔵 <b>New {some}: {names}</b>", "no date yet"
+        if missing:
+            some = "episodes" if len(missing) > 1 else "episode"
+            lines = [f"🔵 <b>New {some}: {short(episode_names(missing, only_season), 200)}</b>"]
+            find = {}
+            for season in sorted({e[1] for e in missing}):
+                where = "" if only_season else f"{season_name(season)}: "
+                if have[season]:
+                    lines.append(f"✅ {where}{short(episode_list(have[season]), 100)}")
+                names = episode_list([e[2] for e in missing if e[1] == season])
+                find[str(season)] = f"🔍 Find {where}{short(names, 25)}"
+            follow["find"] = find
+            return "remind", "\n".join(lines), "no date yet"
         if coming:
             first = min(coming)[0]
             names = episode_names([e for e in coming if e[0] == first], only_season)
-            text = f"⏳ <b>Waiting for the next episode</b>\n{next_dates(names, first)}"
+            follow["dates"] = next_dates(names, first)
+            text = f"⏳ <b>Waiting for the next episode</b>\n{follow['dates']}"
             return "wait", text, f"{names}, {day_name(first + timedelta(days=AFTER_EPISODE))}"
         if follow["over"]:
             return "over", "🔵 <b>Every episode has aired</b>", ""
@@ -224,15 +241,20 @@ class Reminders:
             return
         before = waiting and waiting["text"]
         wait = waiting or {"approved": self.requests.approved(entry)}
+        dates = (follow or {}).get("dates")
         step, text = self.plan(key, wait, follow)
+        find = (follow or {}).pop("find", None)
         if follow and follow["over"]:
             entry.pop("follow")
         if step == "remind" or waiting and step in ("ask", "over"):
-            self.send_reminder(key, text)
+            self.send_reminder(key, text, find)
         elif waiting and text != before:
             self.requests.show_wait(key)
+        elif dates and dates != follow["dates"] and dates in entry["text"]:
+            # Got without a reminder, so the dates on screen are the old ones.
+            self.requests.offer_seasons(key, text if step == "wait" else "")
 
-    def send_reminder(self, key, text):
+    def send_reminder(self, key, text, find=None):
         """A new message, as Telegram doesn't notify about edited ones."""
         entry = self.entries[key]
         approved = self.requests.approved(entry)
@@ -245,7 +267,10 @@ class Reminders:
         entry.update(message_id=None, photo=False)
         log(f"Request {key}: reminder")
         if approved:
-            self.requests.offer_search(key, text)
+            if find:
+                self.requests.offer_seasons(key, text, find)
+            else:
+                self.requests.offer_search(key, text)
             return
         self.requests.set_question(key, text)
         self.requests.show_question(key)

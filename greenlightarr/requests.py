@@ -105,9 +105,13 @@ class Requests:
         else:
             self.chat.show(key, "approved", text, [("🔍 Find releases", "search"), LATER])
 
-    def offer_seasons(self, key, text=""):
-        """Stays in the chat, as a season still airing is searched again for new episodes."""
+    def offer_seasons(self, key, text="", find=None):
+        """Stays in the chat, as a season still airing is searched again for new episodes.
+
+        `find` names what to look for in some seasons, in place of the season."""
         entry = self.entries[key]
+        entry["lead"] = [text, find]  # to show the same again when an episode arrives
+        overview = not text
         sent = entry.get("sent", {})
         filed, coming = [], []
         for season, parts in sent.items():
@@ -125,12 +129,15 @@ class Requests:
             else:
                 text = "🔵 <b>Pick a season</b>"
                 text = text if sent else self.with_dates(key, text)
-        buttons = [(f"🔍 {season_name(s)}", "search", s) for s in entry["seasons"]]
+        labels = {str(s): f"🔍 {season_name(s)}" for s in entry["seasons"]} | (find or {})
+        buttons = [(labels[str(s)], "search", s) for s in entry["seasons"]]
+        lines = [text, *(filed if overview else []), *coming]
+        self.chat.show(key, "approved", "\n".join(lines), buttons + self.reminder_button(entry))
+
+    def reminder_button(self, entry):
         if entry.get("follow"):
-            buttons.append(("🔕 Stop reminders", "unfollow"))
-        elif not entry.get("ended"):
-            buttons.append(LATER)
-        self.chat.show(key, "approved", "\n".join([text, *filed, *coming]), buttons)
+            return [("🔕 Stop reminders", "unfollow")]
+        return [] if entry.get("ended") else [LATER]
 
     def show_wait(self, key, problem=""):
         entry = self.entries[key]

@@ -40,9 +40,9 @@ Each request is an entry in `Store` (`state.json`), keyed by Seerr's request ID.
 | `downloading` | A film was sent, and is watched until it's in the library |
 | `done` | Nothing left to do |
 
-Search results live only in memory (`Downloads.found`), because Radarr and Sonarr forget them too.
+Search results live only in memory (`Downloads.found`), because Radarr and Sonarr forget them too. A season's list holds what brings an episode not on disk; the rest is behind Other versions.
 
-`Reminders.check` looks once a day, from `REMIND_HOUR`, at each title that waits. `plan` gets the dates from Seerr (never the indexers) and decides whether to remind, ask or keep waiting. A show with reminders has `follow`, which outlives approval: `told` is the last air day already covered. A reminder is a new message, because Telegram doesn't notify about edits. Tests move the clock by replacing `clock.now`, so call it through the module.
+`Reminders.check` looks once a day, from `REMIND_HOUR`, at each title that waits. `plan` gets the dates from Seerr and, for aired episodes, the files from Sonarr (never the indexers), and decides whether to remind, ask or keep waiting. A show with reminders has `follow`, which outlives approval: `told` is the last air day already covered. A reminder is a new message, because Telegram doesn't notify about edits. Tests move the clock by replacing `clock.now`, so call it through the module.
 
 Every message about a title starts, under it, with 🔵 the owner's turn, ⏳ on its way, ✅ ready or 🔴 a problem (❌ if it ended without a download). A problem says what happened, why, and what to do after 👉. 🔔 Later is the only way to leave a question for another day.
 

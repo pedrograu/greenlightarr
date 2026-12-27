@@ -165,6 +165,64 @@ class RemindersTest(BotCase):
         self.show_airing(s2=["2027-03-20"])
         self.assertEqual(3, self.on("2027-03-22"))
 
+    def follow_show(self, days, **entry):
+        """An approved show with reminders, as the first version that had them left it."""
+        self.set_clock("2027-03-01")
+        self.world.add_series()
+        self.show_airing(s2=days)
+        self.announce(1, kind="tv", tmdb=4588, seasons=(2,))
+        self.world.seerr[1]["status"] = 2
+        self.bot.entries["1"].update(
+            state="approved", nonce="0ld", text="<b>ER (1994)</b>\n🔔 I'll remind you",
+            follow={"told": "2027-02-27", "over": False, "note": "Season 2 E01, 7 March"},
+            buttons=[[{"text": "🔍 Season 2", "callback_data": "search:1:0ld:2"}],
+                     [{"text": "🔕 Stop reminders", "callback_data": "unfollow:1:0ld"}]], **entry)
+        self.bot.store.save()
+        self.bot = self.start()
+
+    def test_no_reminder_of_episodes_on_disk(self):
+        self.follow_show(["2027-03-05", "2027-03-05", "2027-03-12", "2027-03-19"])
+        self.world.episodes_filed = {1, 2}
+        self.assertEqual(1, self.on("2027-03-07"))
+        self.assertEqual("2027-03-05", self.bot.entries["1"]["follow"]["told"])
+        self.world.episodes_filed = {1, 2, 4}
+        self.assertEqual(2, self.on("2027-03-21"))
+        self.assertEqual("<b>ER (1994)</b>\n🔵 <b>New episode: E03</b>\n✅ E01, E02, E04",
+                         self.last()["text"])
+        self.assertEqual(["🔍 Find E03", "🔕 Stop reminders"], self.buttons())
+        self.assertEqual([], self.world.season_searches)
+        self.world.season_releases = [season_release(3, [3], season=2)]
+        self.tap("Find E03")
+        self.assertEqual([2], self.world.season_searches)
+
+    def test_reminder_waits_until_sonarr_answers(self):
+        self.follow_show(["2027-03-05", "2027-03-12"])
+        for path in ("series", "episode"):
+            self.world.fail = {("GET", f"/api/v3/{path}"): (500, {})}
+            self.bot.reminders.retry.clear()
+            self.assertEqual(1, self.on("2027-03-07"))
+        self.bot = self.start()
+        self.world.fail.clear()
+        self.assertEqual(2, self.on("2027-03-07"))
+        self.assertIn("New episode: E01", self.last()["text"])
+
+    def test_dates_on_screen_follow_without_a_new_message(self):
+        self.set_clock("2027-03-01")
+        self.world.add_series()
+        self.show_airing(s2=["2027-03-05", "2027-03-12"])
+        self.announce(1, kind="tv", tmdb=4588, seasons=(2, 3))
+        self.tap("Approve")
+        self.tap("Later")
+        self.assertIn("📅 Next: Season 2 E01, 5 March 2027", self.last()["text"])
+        self.world.episodes_filed = {1}
+        self.assertEqual(1, self.on("2027-03-07"))
+        self.assertIn("📅 Next: Season 2 E02, 12 March 2027\n🔔 Reminder: 14 March 2027",
+                      self.last()["text"])
+        self.assertEqual(2, self.on("2027-03-14"))
+        self.assertIn("✅ Season 2: E01", self.last()["text"])
+        self.assertEqual(["🔍 Season 3"], self.buttons()[1:2])
+        self.assertEqual("🔍 Find Season 2: E02", self.buttons()[0])
+
     def test_reminders_on_an_approved_show_wait_for_the_pick(self):
         self.set_clock("2027-03-01")
         self.world.add_series()

@@ -37,8 +37,7 @@ def covers(release):
         return f"Seasons {min(seasons)}-{max(seasons)}"
     if release.get("fullSeason"):
         return "Full season"
-    episodes = release.get("mappedEpisodeNumbers") or release.get("episodeNumbers") or []
-    return "+".join(f"E{number:02}" for number in episodes)
+    return "+".join(f"E{number:02}" for number in episode_numbers(release))
 
 
 def warning(release):
@@ -70,6 +69,13 @@ def on_disk(history, episodes):
             if event["data"].get("fileId") == files.get(episode, ""):
                 kept.setdefault(guid, set()).add(episode)
     return {guid for guid in kept if kept[guid] == brought[guid]}
+
+
+def episode_numbers(release):
+    """Empty for a whole season, or if the name doesn't say."""
+    if release.get("fullSeason") or len(release.get("seasonNumbers") or []) > 1:
+        return []
+    return release.get("mappedEpisodeNumbers") or release.get("episodeNumbers") or []
 
 
 def facts(release):

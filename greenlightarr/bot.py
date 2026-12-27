@@ -79,9 +79,9 @@ class Bot:
         elif action == "get":
             self.downloads.get(key, int(extra[0]))
         elif action == "more":
-            self.downloads.choose(key, int(extra[0]))
+            self.downloads.choose(key, int(extra[0]), other=extra[1] == "other")
         elif action == "search" and extra[0]:
-            self.downloads.search(key, int(extra[0]), anyway=extra[1] == "anyway")
+            self.downloads.search(key, int(extra[0]), extra[1])
         elif action == "delay":
             self.reminders.remind(key, int(extra[0]))
         elif action == "snooze":

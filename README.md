@@ -20,12 +20,12 @@
 
 ## What it does
 
-- **You choose every download.** After you approve, the bot lists what Radarr or Sonarr finds. Nothing downloads until you tap a release. ⭐ marks the one they rank best, ⚠️ the ones outside your rules and ✅ the one you already have.
+- **You choose every download.** After you approve, the bot lists what Radarr or Sonarr finds. Nothing downloads until you tap a release. ⭐ marks the one they rank best and ⚠️ the ones outside your rules, with the reason.
 - **See where each title stands.** Messages start with 🔵 your turn, ⏳ on its way, ✅ ready or 🔴 a problem, with what to do about it.
 - **Request from the chat.** Tap 🔍 Search, type a title and tap it to request it. You see what's already in the library or requested.
 - **Know if it's out yet.** Each request shows the film's first digital release date in any country, or when the seasons air, if TMDB has the date.
 - **Nothing gets forgotten.** Tap 🔔 Later, and the bot writes again a week after a film's digital release, or two days after each episode airs. ℹ️ Status lists what's waiting.
-- **Shows, season by season.** Each season has its own search. Whole seasons come first, and you can pick several episodes from one list.
+- **Shows, season by season.** Each season has its own search. The list offers what you're missing, whole seasons first, and keeps other versions of what you have behind 🔁. If you have every episode so far, it says so without a search.
 - **Small and closed.** A few short Python files with no other packages. It opens no ports and obeys only your Telegram account.
 
 ### Works nicely with Vesty
@@ -164,6 +164,7 @@ docker compose up -d --build
 - The dates come from TMDB through Seerr, and some are missing. Without a digital date, you see the cinema one.
 - With no date, the bot checks every day and asks you now and then whether to keep waiting.
 - If a film is already out but you found no good release, pick 3 days, a week or a month.
+- For shows, Sonarr is checked first: you're only told about episodes you don't have.
 - Reminders never search by themselves. They arrive from 9:00, in the time zone set in `TZ`.
 - A request you haven't approved stays pending in Seerr while it waits for a reminder.
 

@@ -1,6 +1,8 @@
 """Release and air dates, as Seerr passes them on from TMDB."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+
+from . import clock
 
 # TMDB's types of film release, which Seerr passes on.
 LIMITED_CINEMAS, CINEMAS, DIGITAL = 2, 3, 4
@@ -22,6 +24,15 @@ def read_date(text):
 
 def day_name(day):
     return f"{day.day} {day:%B %Y}"
+
+
+def has_aired(episode):
+    """For an episode from Sonarr, which knows the hour. One without a date hasn't, as far as we know."""
+    try:
+        aired = datetime.fromisoformat(episode.get("airDateUtc") or "")
+    except ValueError:
+        return False
+    return aired.timestamp() <= clock.now().timestamp()
 
 
 def film_days(details):
