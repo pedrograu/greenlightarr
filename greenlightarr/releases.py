@@ -96,7 +96,9 @@ def warnings(releases):
         reasons.setdefault(short(warning(release), 60), []).append(facts(release))
     if len(reasons) == 1:
         return [f"⚠️ {reason}" for reason in reasons if reason]
-    return [f"⚠️ {short('; '.join(names), 60)}: {reason}" for reason, names in reasons.items() if reason]
+    return [
+        f"⚠️ {short('; '.join(names), 60)}: {reason}" for reason, names in reasons.items() if reason
+    ]
 
 
 def usable_for_film(releases, movie_id):

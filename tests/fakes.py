@@ -56,6 +56,7 @@ class World:
         ]
         self.searched = []
         self.new_request_status = 2
+        self.deleted = []
         self.movies = {}
         self.queue = []
         self.releases = [release(n) for n in range(1, 8)]
@@ -71,6 +72,8 @@ class World:
         self.fail = {}
         self.bad_posters = False
         self.reaches_radarr = True
+        self.unreachable = False  # Seerr can't add titles, so their requests fail
+        self.known_shows = [{"tvdbId": 70761}]
         self.next_update = 1
         world = self
 
@@ -92,7 +95,7 @@ class World:
                 self.end_headers()
                 self.wfile.write(data)
 
-            do_GET = do_POST = answer
+            do_GET = do_POST = do_DELETE = answer
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
@@ -196,29 +199,40 @@ class World:
             return 200, {"episodes": [{"episodeNumber": n, "airDate": day}
                                       for n, day in enumerate(days, 1)]}
         if parts[0] in ("movie", "tv"):
-            return 200, self.titles[(parts[0], int(parts[1]))]
+            requests = [r for r in self.seerr.values()
+                        if (r["type"], r["media"]["tmdbId"]) == (parts[0], int(parts[1]))]
+            title = self.titles[(parts[0], int(parts[1]))]
+            return 200, {**title, "mediaInfo": {"requests": requests}}
         if parts[0] == "search":
             self.searched.append(query["query"])
             return 200, {"page": 1, "totalPages": 1, "results": self.search_results}
         if method == "POST" and len(parts) == 1:
             return self.make_request(body)
         if len(parts) == 1:
-            wanted = {"pending": 1, "processing": 2}[query["filter"]]
+            wanted = {"pending": 1, "processing": 2, "failed": 4}[query["filter"]]
             return 200, {"results": [r for r in reversed(self.seerr.values()) if r["status"] == wanted]}
         request = self.seerr.get(int(parts[1]))
         if not request:
             return 404, {}
+        if method == "DELETE":
+            self.deleted.append(request["id"])
+            del self.seerr[request["id"]]
+            return 204, None
         if method == "POST":
-            if request["status"] != 1:
+            if request["status"] != (4 if parts[2] == "retry" else 1):
                 return 409, {}
-            request["status"] = 2 if parts[2] == "approve" else 3
-            if parts[2] == "approve" and request["type"] == "movie" and self.reaches_radarr:
+            request["status"] = 3 if parts[2] == "decline" else 2
+            if request["status"] == 2 and self.unreachable:
+                request["status"] = 4
+            elif request["status"] == 2 and request["type"] == "movie" and self.reaches_radarr:
                 self.movies[request["media"]["tmdbId"]] = {"id": 7, "hasFile": False}
         return 200, request
 
     def make_request(self, body):
         kind, tmdb = body["mediaType"], body["mediaId"]
         if any(r["type"] == kind and r["media"]["tmdbId"] == tmdb for r in self.seerr.values()):
+            if kind == "tv":
+                return 202, {"message": "No seasons available to request"}
             return 409, {"message": "Request for this media already exists."}
         number = max(self.seerr, default=0) + 1
         self.request(number, kind=kind, tmdb=tmdb, status=self.new_request_status)
@@ -252,6 +266,9 @@ class World:
     def sonarr(self, method, path, query, body):
         if path == "/api/v3/series":
             return 200, self.series
+        if path == "/api/v3/series/lookup":
+            tvdb = int(query["term"].removeprefix("tvdb:"))
+            return 200, [s for s in self.known_shows if s["tvdbId"] == tvdb]
         if path == "/api/v3/episode":
             return 200, [{"id": 500 + n, "episodeNumber": n, "hasFile": n in self.episodes_filed,
                           "episodeFileId": self.files.get(n, 0), "airDate": day,

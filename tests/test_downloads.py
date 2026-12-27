@@ -76,7 +76,7 @@ class DownloadsTest(BotCase):
     def test_no_search_if_already_downloading(self):
         self.world.queue = [{"id": 1}]
         self.request_and_approve()
-        self.assertIn("⏳ <b>Downloading</b>", self.last()["text"])
+        self.assertTrue(self.last()["text"].endswith("\n⏳ <b>Downloading</b>"))
         self.assertEqual(0, self.world.count(*SEARCH))
 
     def test_film_that_never_reaches_radarr(self):
@@ -364,3 +364,107 @@ class DownloadsTest(BotCase):
         self.tap("1.0 GB")
         self.assertIn("Check Sonarr before", self.last()["text"])
         self.assertEqual(["🔔 Later", "🔄 Search again"], self.buttons())
+
+    def test_failed_film_can_be_retried(self):
+        self.world.unreachable = True
+        self.request_and_approve()
+        failed = ("\n🔴 <b>Didn't reach Radarr</b>\nSeerr couldn't add it.\n"
+                  "👉 Retry. If it fails again, check that Radarr is running.")
+        self.assertTrue(self.last()["text"].endswith(failed))
+        self.bot = self.start()
+        self.assertEqual(["🔄 Retry", "🗑️ Delete request"], self.buttons())
+        self.tap("Retry")
+        self.assertTrue(self.last()["text"].endswith(failed))
+        self.world.unreachable = False
+        self.tap("Retry")
+        self.assertIn("Pick a release", self.last()["text"])
+        self.assertEqual([], self.world.deleted)
+
+    def test_request_that_failed_because_radarr_is_down(self):
+        self.world.unreachable = True
+        self.world.fail[("GET", "/api/v3/movie")] = (500, {})
+        self.request_and_approve()
+        self.assertIn("Didn't reach Radarr", self.last()["text"])
+        self.world.seerr[1]["status"] = 2
+        self.tap("Retry")  # it was retried in Seerr itself meanwhile
+        self.assertIn("The search didn't work", self.last()["text"])
+
+    def test_show_that_sonarr_does_not_know(self):
+        self.world.unreachable = True
+        self.world.known_shows = []
+        self.approve_show()
+        self.assertEqual("<b>ER (1994)</b>\n🔴 <b>Can't be downloaded</b>\nSonarr doesn't know this show."
+                         "\n👉 Add it by hand in Sonarr, or delete the request.", self.last()["text"])
+        self.assertEqual(["🗑️ Delete request"], self.buttons())
+        self.bot = self.start()
+        self.assertEqual(["🗑️ Delete request"], self.buttons())
+        self.tap("Delete")
+        self.assertEqual([1], self.world.deleted)
+        self.assertIn("Request deleted", self.last()["text"])
+        self.assertEqual([], self.buttons())
+        deletes = [path for method, path in self.world.calls if method == "DELETE"]
+        self.assertEqual(["/api/v1/request/1"], deletes)
+
+    def test_an_error_does_not_prove_that_a_show_is_unknown(self):
+        self.world.unreachable = True
+        for problem in ({("GET", "/api/v3/series/lookup"): (503, {})}, {}):
+            self.world.fail = problem
+            self.world.seerr.clear()
+            self.approve_show()
+            self.assertIn("Didn't reach Sonarr", self.last()["text"])
+            self.assertEqual(["🔄 Retry", "🗑️ Delete request"], self.buttons())
+            self.bot.entries.clear()
+
+    def test_seerr_refuses_to_retry_or_delete(self):
+        self.world.unreachable = True
+        self.request_and_approve()
+        self.world.fail = {("POST", "/api/v1/request/1/retry"): (403, {}),
+                           ("DELETE", "/api/v1/request/1"): (401, {})}
+        for label in ("Retry", "Delete"):
+            self.tap(label)
+            self.assertIn("🔴 <b>Seerr didn't allow it</b>", self.last()["text"])
+            self.assertEqual(["🔄 Retry", "🗑️ Delete request"], self.buttons())
+        self.world.fail = {("DELETE", "/api/v1/request/1"): (500, {})}
+        self.tap("Delete")
+        self.assertIn("That didn't work", self.last()["text"])
+
+    def test_only_a_failed_request_is_deleted(self):
+        self.world.unreachable = True
+        self.request_and_approve()
+        self.world.seerr[1]["status"] = 2
+        self.tap("Delete")
+        self.assertEqual([], self.world.deleted)
+        self.assertIn("Approved in Seerr", self.last()["text"])
+
+    def test_stuck_download_has_a_way_out(self):
+        self.request_and_approve()
+        self.tap("1.0 GB")
+        self.assertEqual(["🔍 Pick another"], self.buttons())
+        self.world.queue = [{"id": 1, "size": 10**9, "errorMessage": "Stalled & <no> connections"}]
+        self.tap("Pick another")
+        self.assertIn("\n🔴 <b>Still in Radarr's queue</b>\nRadarr says: Stalled &amp; &lt;no&gt; "
+                      "connections\n👉 Wait, or pick another release.", self.last()["text"])
+        self.assertEqual(1, self.world.count(*SEARCH))
+        self.tap("Keep waiting")
+        self.assertIn("⏳ <b>Downloading</b> · 1.0 GB", self.last()["text"])
+        self.world.queue = [{"id": 1}]
+        self.tap("Pick another")
+        self.assertNotIn("Radarr says", self.last()["text"])
+        self.tap("Search anyway")
+        self.assertEqual(2, self.world.count(*SEARCH))
+        self.assertEqual("Keep waiting", self.buttons()[-1])
+        self.tap("2.0 GB")
+        self.assertEqual(["guid-1", "guid-2"], [g["guid"] for g in self.world.grabbed])
+        self.assertIn("⏳ <b>Downloading</b> · 2.0 GB", self.last()["text"])
+
+    def test_first_download_arrives_while_another_is_looked_for(self):
+        self.request_and_approve()
+        self.tap("1.0 GB")
+        self.tap("Pick another")  # gone from Radarr's queue, so there's nothing to ask
+        self.assertEqual(2, self.world.count(*SEARCH))
+        self.bot.downloads.check()
+        self.assertIn("Pick a release", self.last()["text"])
+        self.world.movies[693134]["hasFile"] = True
+        self.bot.downloads.check()
+        self.assertIn("✅ <b>In the library</b>", self.last()["text"])
+        self.assertEqual([], self.buttons())

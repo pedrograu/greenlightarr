@@ -11,11 +11,20 @@ PENDING, APPROVED, DECLINED, FAILED, COMPLETED = 1, 2, 3, 4, 5
 # ✅ ready or 🔴 a problem. A request that ended without a download has ❌.
 READY = "✅ <b>In the library</b>"
 LATER = ("🔔 Later", "remind")
+DELETED = "❌ <b>Request deleted</b>"
+
+
+def refusal(error):
+    """What to show when Seerr doesn't do what the owner tapped."""
+    if error.status in (401, 403):
+        return ("🔴 <b>Seerr didn't allow it</b>\nIts API key can't manage requests.\n"
+                "👉 Do it in Seerr itself.")
+    return f"🔴 <b>That didn't work</b>\n{error}.\n👉 Try again."
 
 
 class Requests:
-    def __init__(self, seerr, chat, store):
-        self.seerr, self.chat, self.store = seerr, chat, store
+    def __init__(self, seerr, sonarr, chat, store):
+        self.seerr, self.sonarr, self.chat, self.store = seerr, sonarr, chat, store
         self.entries = store.data["requests"]
 
     def sync(self):
@@ -179,26 +188,105 @@ class Requests:
             return entry["wait"]["approved"]
         return entry["state"] != "pending"
 
-    def decided_elsewhere(self, key):
+    def status(self, key):
+        """In Seerr. None if the request is gone."""
         try:
-            status = self.seerr.call("GET", f"/api/v1/request/{key}")["status"]
+            return self.seerr.call("GET", f"/api/v1/request/{int(key)}")["status"]
         except ApiError as error:
             if error.status != 404:
                 raise
-            self.chat.show(key, "done", "❌ <b>Deleted in Seerr</b>")
+            return None
+
+    def decided_elsewhere(self, key):
+        status = self.status(key)
+        if status == APPROVED:
+            self.offer_search(key, self.with_dates(key, "🔵 <b>Approved in Seerr</b>"))
+        elif status != PENDING:
+            self.show_ended(key, status)
+
+    def show_ended(self, key, status):
+        """For a request that Seerr won't pass on, or not any more."""
+        if status == FAILED:
+            self.show_failed(key)
             return
-        if status == DECLINED:
-            self.chat.show(key, "done", "❌ <b>Rejected in Seerr</b>")
-        elif status == COMPLETED:
-            self.chat.show(key, "done", READY)
-        elif status == FAILED:
+        texts = {None: "❌ <b>Deleted in Seerr</b>", DECLINED: "❌ <b>Rejected in Seerr</b>"}
+        self.chat.show(key, "done", texts.get(status, READY))
+
+    def show_failed(self, key):
+        entry = self.entries[key]
+        delete = ("🗑️ Delete request", "delete")
+        if entry["type"] == "tv" and self.unknown_to_sonarr(entry):
             self.chat.show(
                 key,
-                "done",
-                "🔴 <b>Approved, but Seerr couldn't pass it on</b>\n👉 Open Seerr to retry.",
+                "approved",
+                "🔴 <b>Can't be downloaded</b>\nSonarr doesn't know this show.\n"
+                "👉 Add it by hand in Sonarr, or delete the request.",
+                [delete],
             )
-        elif status == APPROVED:
-            self.offer_search(key, self.with_dates(key, "🔵 <b>Approved in Seerr</b>"))
+            return
+        service = "Sonarr" if entry["type"] == "tv" else "Radarr"
+        self.chat.show(
+            key,
+            "approved",
+            f"🔴 <b>Didn't reach {service}</b>\nSeerr couldn't add it.\n"
+            f"👉 Retry. If it fails again, check that {service} is running.",
+            [("🔄 Retry", "retry"), delete],
+        )
+
+    def unknown_to_sonarr(self, entry):
+        """Only an empty answer proves it: Sonarr gives an error if its own source is down."""
+        if not entry.get("tvdb"):
+            return False
+        query = {"term": f"tvdb:{int(entry['tvdb'])}"}
+        try:
+            return self.sonarr.call("GET", "/api/v3/series/lookup", query) == []
+        except ApiError:
+            return False
+
+    def retry(self, key):
+        """Have Seerr send a failed request again. False if it didn't; the owner has been told."""
+        try:
+            self.seerr.call("POST", f"/api/v1/request/{int(key)}/retry")
+        except ApiError as error:
+            if error.status == 404:
+                self.show_ended(key, None)
+                return False
+            if error.status != 409:  # that is, unless somebody else has retried it already
+                self.show_refusal(key, error)
+                return False
+        log(f"Request {key}: retry")
+        return True
+
+    def delete(self, key):
+        try:
+            deleted = self.delete_failed(key)
+        except ApiError as error:
+            self.show_refusal(key, error)
+            return
+        if not deleted:
+            self.decided_elsewhere(key)
+
+    def delete_failed(self, key):
+        """Only the request in Seerr: titles and files stay. False if it isn't a failed one."""
+        status = self.status(key)
+        if status not in (FAILED, None):
+            return False
+        if status:
+            try:
+                self.seerr.call("DELETE", f"/api/v1/request/{int(key)}")
+            except ApiError as error:
+                if error.status != 404:
+                    raise
+            log(f"Request {key}: deleted")
+        if self.entries.get(key, {}).get("state", "done") != "done":
+            self.chat.show(key, "done", DELETED)
+        return True
+
+    def show_refusal(self, key, error):
+        """With the same buttons, to try again."""
+        entry = self.entries[key]
+        buttons = [(b["text"], b["callback_data"].split(":")[0]) for [b] in entry["buttons"]]
+        self.chat.show(key, entry["state"], refusal(error), buttons)
 
     def decide(self, key, decision):
         try:
@@ -209,7 +297,7 @@ class Requests:
             if error.status in (404, 409):
                 self.decided_elsewhere(key)
             else:
-                self.go_back(key, f"🔴 <b>That didn't work</b>\n{error}.\n👉 Try again.")
+                self.go_back(key, refusal(error))
             return False
 
     def reject(self, key):

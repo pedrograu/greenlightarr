@@ -152,6 +152,8 @@ docker compose up -d --build
 - A title requested from Telegram is requested in the name of Seerr's admin account, which owns the API key, so Seerr usually approves it at once. For a show, every season that isn't requested yet is requested.
 - When you look up a title, ✅ means in the library, 🟡 partly there, ⏳ requested and ➕ can be requested.
 - The same message is updated along the way, and changes to ✅ once the title is in your library.
+- If a film's download gets stuck, tap 🔍 Pick another. It shows what Radarr says about it before you search again. The first download stays in Radarr's queue until you remove it there.
+- If Seerr couldn't add a title to Radarr or Sonarr, you can retry or delete the request. Deleting removes only the failed request in Seerr, never files. If you look up a title that an old failed request blocks, 🔴 marks it and you can delete that request too.
 - The bot remembers its messages in `state.json`, in the `data` volume. It holds titles and who requested them, but no keys.
 
 </details>
@@ -179,6 +181,7 @@ docker compose up -d --build
 | `error 401` or `error 403` | The API key or the token is wrong |
 | `Ignored a message from Telegram user …` when you write to the bot | `TELEGRAM_OWNER_ID` isn't your ID. Put that number in `.env` and run `docker compose up -d` again |
 | `Telegram: error 409` | Another program is reading messages with the same token |
+| "Seerr didn't allow it" | The API key's account needs the "Manage Requests" permission. The key in Settings → General has it |
 | "Not in Radarr yet", again and again | Seerr isn't connected to Radarr, or Radarr isn't its default server |
 | "Downloading" right after approving, before you pick | "Enable Automatic Search" is still on in Seerr |
 

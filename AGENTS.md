@@ -33,12 +33,16 @@ Each request is an entry in `Store` (`state.json`), keyed by Seerr's request ID.
 |---|---|
 | `new` | Being added. Dropped on restart, then added again |
 | `pending` | Waiting for Approve or Reject |
-| `approved` | Offering a search. Shows stay here, with a button per season |
+| `approved` | Offering a search, or a way out if Seerr couldn't pass it on. Shows stay here, with a button per season |
 | `waiting` | Parked with Later. `wait` says until when, and whether it was approved before |
 | `searching`, `sending` | Waiting for Radarr or Sonarr. Found on restart, they mean the bot was interrupted |
 | `choosing` | A list of releases is on screen |
 | `downloading` | A film was sent, and is watched until it's in the library |
 | `done` | Nothing left to do |
+
+A film's `grabbed` says that a release was sent (`unsure` if it may not be downloading), so it's watched even while the owner looks for another one.
+
+When a title doesn't arrive, `Downloads.arrival` reads the request's status in Seerr. For a failed one, `Requests.show_failed` offers Retry, except for a show Sonarr doesn't know, and Delete.
 
 Search results live only in memory (`Downloads.found`), because Radarr and Sonarr forget them too. A season's list holds what brings an episode not on disk; the rest is behind Other versions.
 
@@ -52,6 +56,7 @@ Two buttons stay under the chat (`KEYBOARD`): Search and Status. Text is a title
 
 - **Nothing downloads without a tap.** Never grab a release automatically.
 - **Never repeat a grab.** The Telegram offset is saved before a tap is handled, so a crash loses the tap instead of running it twice. If a grab isn't confirmed, say it may have started and don't retry.
+- **Delete only failed requests.** `Requests.delete_failed` checks the status right before, and deletes the request in Seerr, never media or files.
 - **Searches cost the user.** Indexers have daily limits, so search only after a tap, and check the library and the queue first.
 - **Never call `/api/v3/release` without its filters** (`movieId`, or `seriesId` with `seasonNumber`). Without them it fetches the indexer's whole feed.
 - **Obey only the owner.** `handle` checks the sender of every update. Each button carries a nonce, so old or made-up ones do nothing.

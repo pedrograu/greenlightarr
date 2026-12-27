@@ -78,6 +78,13 @@ class RequestsTest(BotCase):
         self.assertIn("Deleted in Seerr", texts[2])
         self.assertEqual(0, self.world.count(*SEARCH))
 
+    def test_approved_in_seerr_and_failed(self):
+        self.announce(1)
+        self.world.seerr[1]["status"] = 4
+        self.bot.check_seerr()
+        self.assertIn("Didn't reach Radarr", self.last()["text"])
+        self.assertEqual(["🔄 Retry", "🗑️ Delete request"], self.buttons())
+
     def test_rejecting_what_was_just_approved_in_seerr(self):
         self.world.request(1)
         self.bot.check_seerr()

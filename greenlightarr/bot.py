@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 import time
 import traceback
 
@@ -22,7 +23,7 @@ class Bot:
         self.telegram, self.owner, self.store, self.sleep = telegram, owner, store, sleep
         self.entries = store.data["requests"]
         self.chat = Chat(telegram, owner, store)
-        self.requests = Requests(seerr, self.chat, store)
+        self.requests = Requests(seerr, sonarr, self.chat, store)
         self.downloads = Downloads(radarr, sonarr, self.chat, self.requests, store, sleep)
         self.reminders = Reminders(seerr, self.chat, self.requests, self.downloads, store)
         self.lookup = Lookup(seerr, self.chat, self.requests)
@@ -59,7 +60,7 @@ class Bot:
 
     def tap(self, callback):
         action, key, nonce, *extra = (callback.get("data") or "").split(":") + [""] * 2
-        if action == "pick":
+        if action in ("pick", "clear"):
             matches = self.lookup.matches
             current = bool(matches) and bool(nonce) and matches["nonce"] == nonce
         else:
@@ -76,6 +77,8 @@ class Bot:
             return
         if action == "pick":
             self.lookup.pick(int(extra[0]))
+        elif action == "clear":
+            self.lookup.clear(extra[0])
         elif action == "get":
             self.downloads.get(key, int(extra[0]))
         elif action == "more":
@@ -91,7 +94,15 @@ class Bot:
         elif action == "back":
             self.reminders.back(key)
         elif action == "search":
-            self.downloads.search(key)
+            self.downloads.search(key, skip=extra[1])
+        elif action == "another":
+            self.downloads.search(key, skip="another")
+        elif action == "keep":
+            self.downloads.downloading(key)
+        elif action == "retry":
+            self.downloads.retry(key)
+        elif action == "delete":
+            self.requests.delete(key)
         elif action == "approve":
             self.downloads.approve(key)
         elif action == "reject":
@@ -119,6 +130,10 @@ class Bot:
                 self.downloads.interrupted(key)
             elif entry["state"] == "sending":
                 self.downloads.unsure(key)
+            elif entry["state"] == "downloading" and not entry.get("buttons"):
+                # Sent by a version without a way out of a stuck download.
+                size = re.search(r"[\d.]+ GB", entry["text"])
+                self.downloads.downloading(key, size[0] if size else "")
             elif entry["state"] in ("pending", "approved"):
                 if entry["state"] == "pending" and "🔵" not in entry.get("question", ""):
                     self.requests.set_question(key)  # asked by a version with other words
@@ -129,7 +144,7 @@ class Bot:
         """For messages sent by a version without reminders."""
         entry = self.entries[key]
         actions = {row[0]["callback_data"].split(":")[0] for row in entry.get("buttons") or []}
-        if not actions or actions & {"remind", "unfollow", "snooze", "delay"}:
+        if not actions or actions & {"remind", "unfollow", "snooze", "delay", "retry", "delete"}:
             return
         button = {"text": LATER[0], "callback_data": f"remind:{key}:{entry['nonce']}"}
         entry["buttons"].insert(1 if entry["type"] == "movie" else len(entry["buttons"]), [button])

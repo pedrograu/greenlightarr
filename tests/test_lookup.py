@@ -102,3 +102,56 @@ class LookupTest(BotCase):
         self.search("dune")
         self.send("dune")
         self.assertEqual(["dune"], self.world.searched)
+
+    def test_failed_request_that_blocks_a_film(self):
+        self.world.request(5, status=4)
+        self.world.search_results[0]["mediaInfo"] = {"status": 3}  # what Seerr leaves it as
+        self.search("dune")
+        self.assertIn("🔴 🎬 <b>Dune: Part Two (2024)</b> · Its request failed", self.last()["text"])
+        self.tap("Dune: Part Two")
+        self.assertEqual("<b>Dune: Part Two (2024)</b>\n🔴 <b>An earlier request failed</b>\n"
+                         "It blocks a new one.\n👉 Delete it, then request the title again.",
+                         self.last()["text"])
+        self.world.fail[("DELETE", "/api/v1/request/5")] = (401, {})
+        self.tap("Delete old request")
+        self.assertIn("Seerr didn't allow it", self.last()["text"])
+        self.world.fail.clear()
+        self.world.tap("Delete old request")
+        self.tap("Delete old request")
+        self.assertEqual([5], self.world.deleted)
+        self.assertIn("✅ <b>Old request deleted</b>", self.last()["text"])
+        self.assertEqual([], self.buttons())
+        self.world.search_results[0]["mediaInfo"] = {"status": 1}
+        self.search("dune")
+        self.tap("Dune: Part Two")
+        self.assertIn("🔵 <b>Requested</b>", self.last()["text"])
+
+    def test_failed_request_that_blocks_a_show(self):
+        self.world.request(5, kind="tv", tmdb=4588, status=4)
+        self.search("er")
+        self.tap("ER (1994)")
+        self.assertIn("An earlier request failed", self.last()["text"])
+        self.world.seerr[5]["status"] = 2  # retried in Seerr before the tap
+        self.tap("Delete old request")
+        self.assertEqual([], self.world.deleted)
+        self.assertIn("wasn't deleted", self.last()["text"])
+
+    def test_requests_that_have_not_failed_are_never_offered_for_deletion(self):
+        self.world.request(5, kind="tv", tmdb=4588, status=2)
+        self.world.request(6, kind="tv", tmdb=4588, status=4, seasons=(1,))
+        self.search("er")
+        self.tap("ER (1994)")
+        self.assertIn("Nothing left to request", self.last()["text"])
+        self.assertEqual([], self.buttons())
+        self.world.seerr[6]["seasons"].append({"seasonNumber": 3})
+        self.search("er")
+        self.tap("ER (1994)")
+        self.tap("Delete old request")
+        self.assertEqual([6], self.world.deleted)
+
+    def test_failed_requests_cannot_be_checked(self):
+        self.world.request(5, status=4)
+        self.world.search_results[0]["mediaInfo"] = {"status": 3}
+        self.world.fail[("GET", "/api/v1/request")] = (500, {})
+        self.search("dune")
+        self.assertIn("⏳ 🎬 <b>Dune: Part Two (2024)</b> · Requested", self.last()["text"])

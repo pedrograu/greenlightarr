@@ -27,7 +27,7 @@ def day_name(day):
 
 
 def has_aired(episode):
-    """For an episode from Sonarr, which knows the hour. One without a date hasn't, as far as we know."""
+    """For an episode from Sonarr, which knows the hour. One without a date counts as not aired."""
     try:
         aired = datetime.fromisoformat(episode.get("airDateUtc") or "")
     except ValueError:
@@ -68,7 +68,8 @@ def show_dates(details, seasons):
         for s in sorted({*seasons[:1], *seasons[-1:]})
     ]
     if day and current in seasons:
-        lines.append(f"📅 Next: {season_name(current)} E{following['episodeNumber']:02}, {day_name(day)}")
+        name = episode_names([(day, current, following["episodeNumber"])])
+        lines.append(f"📅 Next: {name}, {day_name(day)}")
     return "\n".join(lines)
 
 
