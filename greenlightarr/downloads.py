@@ -5,11 +5,11 @@ import re
 import time
 
 from .api import ApiError, log
-from .chat import short
 from .dates import season_name
 from .releases import (
-    button_label, covers, describe_page, gigabytes, on_disk, usable_for_film, usable_for_season,
+    button_label, covers, facts, gigabytes, on_disk, usable_for_film, usable_for_season, warnings,
 )
+from .requests import LATER, READY
 
 ARRIVAL_WAIT = 60
 PAGE_SIZE = 5
@@ -34,47 +34,68 @@ class Downloads:
         elif len(seasons) == 1:
             self.search(key, seasons[0])
         else:
-            self.requests.offer_search(key, "")
+            self.requests.offer_seasons(key)
 
     def search(self, key, season=None, anyway=False):
         self.found.pop(key, None)
         where = f" {season_name(season)}" if season is not None else ""
-        self.chat.show(key, "searching", f"⏳ Approved. Searching{where}…")
+        self.chat.show(key, "searching", f"⏳ <b>Searching{where}…</b>")
         try:
             if season is None:
                 releases = self.film_releases(key)
             else:
                 releases = self.season_releases(key, season, anyway)
         except ApiError as error:
-            self.requests.offer_search(key, f"⚠️ The search didn't work ({error}).", "🔄 Search again")
+            self.offer_again(
+                key, season, f"🔴 <b>The search didn't work</b>\n{error}.\n👉 Search again."
+            )
             return
         if releases is None:
             return
         if not releases:
-            self.requests.offer_search(
-                key,
-                f"⚠️ No releases found{' for' + where if where else ''}. It may not be on the tracker "
-                "yet, or today's searches may be used up.",
-                "🔄 Search again",
-            )
+            self.nothing_found(key, season)
             return
         self.found[key] = (season, releases)
         self.listed[key] = time.monotonic()
         self.choose(key, 0)
+
+    def offer_again(self, key, season, text, label="🔄 Search again"):
+        """After a search that led nowhere. The season isn't known if its list was lost."""
+        if season is None and self.entries[key]["type"] == "tv":
+            self.requests.offer_seasons(key, text)
+            return
+        again = (label, "search") if season is None else (label, "search", season)
+        self.chat.show(key, "approved", text, [LATER, again, *self.way_back(key)])
+
+    def way_back(self, key):
+        """To the other seasons, or to what was sent from this list."""
+        entry = self.entries[key]
+        if entry["type"] == "tv" and (len(entry["seasons"]) > 1 or entry.get("sent")):
+            return [("Back", "leave")]
+        return []
+
+    def nothing_found(self, key, season):
+        where = f"{season_name(season)} · " if season is not None else ""
+        self.offer_again(
+            key,
+            season,
+            f"🔴 <b>{where}No releases found</b>\nNot on the tracker yet, or today's searches are "
+            "used up.\n👉 Try again tomorrow.",
+        )
 
     def film_releases(self, key):
         """None if there is nothing to search for; the owner has been told why."""
         tmdb = int(self.entries[key]["tmdb"])
         movies = self.wait_for(lambda: self.radarr.call("GET", "/api/v3/movie", {"tmdbId": tmdb}))
         if not movies:
-            self.requests.offer_search(key, "⚠️ Approved, but it hasn't reached Radarr.", "🔄 Try again")
+            self.not_arrived(key)
             return None
         movie = movies[0]
         if movie.get("hasFile"):
-            self.chat.show(key, "done", "✅ Already in the library.")
+            self.chat.show(key, "done", READY)
             return None
         if self.radarr.call("GET", "/api/v3/queue/details", {"movieId": movie["id"]}):
-            self.chat.show(key, "downloading", "⬇️ Already downloading in Radarr.")
+            self.chat.show(key, "downloading", "⏳ <b>Downloading</b>")
             return None
         log(f"Request {key}: searching")
         # Without a movieId, Radarr would fetch the tracker's whole feed instead.
@@ -88,13 +109,11 @@ class Downloads:
         found = self.wait_for(lambda: self.find_season(key, season))
         name = season_name(season)
         if not found:
-            self.requests.offer_search(
-                key, f"⚠️ Sonarr doesn't have {name} yet. Try again in a minute."
-            )
+            self.not_arrived(key, season)
             return None
         series_id, episodes = found
         if episodes["episodeFileCount"] >= episodes["totalEpisodeCount"]:
-            self.requests.offer_search(key, f"✅ {name} is already in the library.")
+            self.requests.offer_seasons(key, f"✅ <b>{name} is in the library</b>")
             return None
         queue = self.sonarr.call("GET", "/api/v3/queue/details", {"seriesId": series_id})
         downloading = sum(item.get("seasonNumber") == season for item in queue)
@@ -102,8 +121,8 @@ class Downloads:
             self.chat.show(
                 key,
                 "approved",
-                f"⬇️ {name}: {downloading} episode{'s' if downloading > 1 else ''} "
-                "already downloading in Sonarr.",
+                f"⏳ <b>{name} · Downloading</b>\n"
+                f"{downloading} episode{'s' if downloading > 1 else ''} already in Sonarr's queue.",
                 [("🔍 Search anyway", "search", season, "anyway"), ("Back", "leave")],
             )
             return None
@@ -119,6 +138,17 @@ class Downloads:
         for release in releases:
             release["on_disk"] = release["guid"] in owned
         return usable_for_season(releases, series_id, season)
+
+    def not_arrived(self, key, season=None):
+        """Seerr may only be slow."""
+        what = season_name(season) if season is not None else "It"
+        self.offer_again(
+            key,
+            season,
+            f"⏳ <b>Not in {self.manager(key).service} yet</b>\n{what} hasn't arrived from Seerr.\n"
+            "👉 Try again in a minute.",
+            "🔄 Try again",
+        )
 
     def find_season(self, key, season):
         """Sonarr adds a show first and its episodes a little later; a search needs both."""
@@ -148,23 +178,20 @@ class Downloads:
             return
         season, releases = self.found[key]
         page = list(enumerate(releases))[start : start + PAGE_SIZE]
-        buttons = [
-            (button_label(i + 1, r), "get", i)
-            for i, r in page if not (r.get("sent") or r.get("on_disk"))
-        ]
+        offered = [(i, r) for i, r in page if not (r.get("sent") or r.get("on_disk"))]
+        buttons = [(button_label(r, best=i == 0), "get", i) for i, r in offered]
         following = start + PAGE_SIZE
         if following < len(releases):
             buttons.append((f"Show more ({len(releases) - following})", "more", following))
         elif start:
             buttons.append(("Back to the first ones", "more", 0))
-        if season is None:
-            buttons.append(("🔔 Remind me later", "remind"))
-        buttons.append(("None of these" if season is None else "Back", "leave"))
-        title = "Pick a release:" if season is None else f"{season_name(season)}. Pick a release:"
-        # The title of the request goes in the same caption.
-        heading = f"<b>{html.escape(self.entries[key]['title'])}</b>\n"
-        text = describe_page(heading + title, page).removeprefix(heading)
-        self.chat.show(key, "choosing", text, buttons)
+        buttons += [LATER, *self.way_back(key)]
+        where = f"{season_name(season)} · " if season is not None else ""
+        lines = [f"🔵 <b>{where}Pick a release</b>"]
+        notes = [f"✅ {facts(r)}" for _, r in page if r.get("on_disk")]
+        notes += [f"⬇️ {facts(r)}" for _, r in page if r.get("sent")]
+        notes += warnings([r for _, r in offered])
+        self.chat.show(key, "choosing", "\n".join(lines + [html.escape(n) for n in notes]), buttons)
 
     def get(self, key, index):
         if key not in self.found:
@@ -173,8 +200,7 @@ class Downloads:
         season, releases = self.found[key]
         release = releases[index]
         manager = self.manager(key)
-        name = f"<i>{html.escape(short(release.get('title') or '', 150))}</i>"
-        self.chat.show(key, "sending", f"⏳ Sending to {manager.service}…\n{name}")
+        self.chat.show(key, "sending", f"⏳ <b>Sending to {manager.service}…</b>")
         try:
             manager.call(
                 "POST",
@@ -184,29 +210,30 @@ class Downloads:
             )
         except ApiError as error:
             if error.status == 404:
-                self.expired(key)
+                self.expired(key, season)
             elif error.status == 409:
                 self.chat.show(
                     key,
                     "choosing",
-                    "⚠️ Not downloaded: daily limit reached, or the tracker refused it.",
-                    [("Back to the list", "more", 0), ("Leave it", "leave")],
+                    "🔴 <b>Not downloaded</b>\nDaily limit reached, or the tracker refused it.\n"
+                    "👉 Pick another release, or try again tomorrow.",
+                    [("Back to the list", "more", 0), LATER],
                 )
             else:
-                self.unsure(key)
+                self.unsure(key, season)
             return
         log(f"Request {key}: sent to {manager.service}")
         if season is None:
             self.found.pop(key, None)
             size = gigabytes(release.get("size") or 0)
-            self.chat.show(key, "downloading", f"⬇️ Downloading, {size}.\n{name}")
+            self.chat.show(key, "downloading", f"⏳ <b>Downloading</b> · {size}")
             return
         release["sent"] = True
         sent = self.entries[key].setdefault("sent", {}).setdefault(str(season), [])
         sent.append(covers(release) or "1 release")
         if release.get("fullSeason"):
             self.found.pop(key, None)
-            self.requests.offer_search(key, "")
+            self.requests.offer_seasons(key)
         else:
             self.choose(key, index // PAGE_SIZE * PAGE_SIZE)
 
@@ -214,18 +241,28 @@ class Downloads:
         self.found.pop(key, None)
         self.requests.show_left(key)
 
-    def expired(self, key):
+    def expired(self, key, season=None):
         self.found.pop(key, None)
-        self.requests.offer_search(key, "⚠️ That list is too old to download from.", "🔄 Search again")
+        self.offer_again(
+            key,
+            season,
+            f"🔴 <b>That list is too old</b>\n{self.manager(key).service} has forgotten it.\n"
+            "👉 Search again.",
+        )
 
-    def unsure(self, key):
+    def unsure(self, key, season=None):
         self.found.pop(key, None)
         service = self.manager(key).service
-        self.requests.offer_search(
+        self.offer_again(
             key,
-            f"⚠️ {service} didn't confirm the download, so it may have started. "
-            f"Check {service} first.",
-            "🔄 Search again",
+            season,
+            f"🔴 <b>The download isn't confirmed</b>\n{service} didn't answer, so it may have "
+            f"started.\n👉 Check {service} before you search again.",
+        )
+
+    def interrupted(self, key):
+        self.offer_again(
+            key, None, "🔴 <b>The search was interrupted</b>\nThe bot restarted.\n👉 Search again."
         )
 
     def check(self):
@@ -234,11 +271,11 @@ class Downloads:
             if entry["state"] == "downloading":
                 movies = self.radarr.call("GET", "/api/v3/movie", {"tmdbId": int(entry["tmdb"])})
                 if movies and movies[0].get("hasFile"):
-                    self.chat.show(key, "done", "✅ Downloaded, in the library.")
+                    self.chat.show(key, "done", READY)
             elif entry["state"] == "approved" and entry["type"] == "tv":
                 # Not while a list is being picked from: a redraw would wipe it.
                 if self.mark_filed(key):
-                    self.requests.offer_seasons(key, "")
+                    self.requests.offer_seasons(key)
 
     def mark_filed(self, key):
         entry = self.entries[key]

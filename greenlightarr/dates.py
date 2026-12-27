@@ -1,11 +1,11 @@
 """Release and air dates, as Seerr passes them on from TMDB."""
 
-from datetime import date
-
-from .clock import today
+from datetime import date, timedelta
 
 # TMDB's types of film release, which Seerr passes on.
 LIMITED_CINEMAS, CINEMAS, DIGITAL = 2, 3, 4
+
+AFTER_EPISODE = 2  # days from an episode to its reminder
 
 
 def season_name(season):
@@ -20,13 +20,8 @@ def read_date(text):
         return None
 
 
-def since(day):
-    """Says whether the day has come: "since 14 May 2024" or "from 20 January 2030"."""
-    return f"{'since' if day <= today() else 'from'} {day.day} {day:%B %Y}"
-
-
 def day_name(day):
-    return f"{day.day} {day:%B}" + (f" {day.year}" if day.year != today().year else "")
+    return f"{day.day} {day:%B %Y}"
 
 
 def film_days(details):
@@ -44,34 +39,58 @@ def film_days(details):
 def film_dates(details):
     """Good releases tend to appear with the digital one."""
     digital, cinemas = film_days(details)
-    if digital and digital > today():
-        return f"🔜 <b>Not out yet: on digital {since(digital)}</b>"
     if digital:
-        return f"📅 On digital {since(digital)}"
-    text = "📅 No digital date known"
-    return f"{text} · in cinemas {since(cinemas)}" if cinemas else text
+        return f"📅 On digital: {day_name(digital)}"
+    if cinemas:
+        return f"📅 In cinemas: {day_name(cinemas)}\nNo digital date yet"
+    return "📅 No release date yet"
 
 
 def show_dates(details, seasons):
     """TMDB has no digital dates for shows. With many seasons, the first and last are enough."""
     days = {s.get("seasonNumber"): read_date(s.get("airDate")) for s in details.get("seasons") or []}
+    following = details.get("nextEpisodeToAir") or {}
+    current, day = following.get("seasonNumber"), read_date(following.get("airDate"))
     seasons = [s for s in seasons if s] or seasons  # specials only matter on their own
-    return "\n".join(
-        f"📅 {season_name(s)}: " + (f"on air {since(days[s])}" if days.get(s) else "no air date known")
+    lines = [
+        f"📅 {season_name(s)}: " + (day_name(days[s]) if days.get(s) else "no air date yet")
         for s in sorted({*seasons[:1], *seasons[-1:]})
-    )
+    ]
+    if day and current in seasons:
+        lines.append(f"📅 Next: {season_name(current)} E{following['episodeNumber']:02}, {day_name(day)}")
+    return "\n".join(lines)
+
+
+def next_dates(names, day):
+    """When the next episodes air, and when the reminder comes."""
+    return (f"📅 Next: {names}, {day_name(day)}\n"
+            f"🔔 Reminder: {day_name(day + timedelta(days=AFTER_EPISODE))}")
 
 
 def has_ended(details):
     return details.get("status") in ("Ended", "Canceled")
 
 
-def episode_names(episodes):
+def episode_list(numbers):
+    """Such as "E01, E02, E05-E09"."""
+    runs = []
+    for number in sorted(numbers):
+        if runs and number == runs[-1][-1] + 1:
+            runs[-1].append(number)
+        else:
+            runs.append([number])
+    return ", ".join(
+        f"E{run[0]:02}-E{run[-1]:02}" if len(run) > 2 else ", ".join(f"E{n:02}" for n in run)
+        for run in runs
+    )
+
+
+def episode_names(episodes, only_season=False):
     """Such as "Season 2 E03, E04", from (day, season, number) of each episode."""
     seasons = {}
     for _, season, number in sorted(episodes, key=lambda e: e[1:]):
-        seasons.setdefault(season, []).append(f"E{number:02}")
+        seasons.setdefault(season, []).append(number)
     return "; ".join(
-        f"{season_name(s)} " + (", ".join(e) if len(e) <= 5 else f"{e[0]} to {e[-1]}")
-        for s, e in seasons.items()
+        episode_list(numbers) if only_season else f"{season_name(s)} {episode_list(numbers)}"
+        for s, numbers in seasons.items()
     )

@@ -10,7 +10,7 @@ from .chat import ASK_TITLE, SEARCH_BUTTON, STATUS_BUTTON, Chat
 from .downloads import Downloads
 from .lookup import Lookup
 from .reminders import Reminders
-from .requests import Requests
+from .requests import LATER, Requests
 
 SEERR_INTERVAL = 30
 LONG_POLL = 25
@@ -89,7 +89,7 @@ class Bot:
         elif action == "times":
             self.reminders.offer_times(key)
         elif action == "back":
-            self.requests.go_back(key)
+            self.reminders.back(key)
         elif action == "search":
             self.downloads.search(key)
         elif action == "approve":
@@ -116,11 +116,14 @@ class Bot:
             if entry["state"] == "new":
                 del self.entries[key]
             elif entry["state"] == "searching":
-                self.requests.offer_search(key, "⚠️ The search was interrupted.", "🔄 Search again")
+                self.downloads.interrupted(key)
             elif entry["state"] == "sending":
                 self.downloads.unsure(key)
-            elif entry["state"] in ("pending", "approved") and not entry.get("ended"):
-                self.add_remind_button(key)
+            elif entry["state"] in ("pending", "approved"):
+                if entry["state"] == "pending" and "🔵" not in entry.get("question", ""):
+                    self.requests.set_question(key)  # asked by a version with other words
+                if not entry.get("ended"):
+                    self.add_remind_button(key)
 
     def add_remind_button(self, key):
         """For messages sent by a version without reminders."""
@@ -128,7 +131,7 @@ class Bot:
         actions = {row[0]["callback_data"].split(":")[0] for row in entry.get("buttons") or []}
         if not actions or actions & {"remind", "unfollow", "snooze", "delay"}:
             return
-        button = {"text": "🔔 Remind me", "callback_data": f"remind:{key}:{entry['nonce']}"}
+        button = {"text": LATER[0], "callback_data": f"remind:{key}:{entry['nonce']}"}
         entry["buttons"].insert(1 if entry["type"] == "movie" else len(entry["buttons"]), [button])
         entry["undelivered"] = True
         self.store.save()
@@ -144,7 +147,7 @@ class Bot:
             self.seerr_down_since = self.seerr_down_since or time.monotonic()
             down_for = time.monotonic() - self.seerr_down_since
             if down_for >= OUTAGE_ALERT_AFTER and not self.outage_told:
-                self.chat.say("⚠️ I can't reach Seerr, so new requests won't show up here.")
+                self.chat.say("🔴 I can't reach Seerr, so new requests won't show up here.")
                 self.outage_told = True
             return
         self.seerr_down_since = None

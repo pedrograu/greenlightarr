@@ -1,13 +1,11 @@
 """The messages in the Telegram chat."""
 
 import html
-import re
 import secrets
 
 from .api import ApiError, log
 
 POSTERS = "https://image.tmdb.org/t/p/w780"
-CAPTION_LIMIT = 1024  # Telegram's, for the text under a picture
 
 # Buttons kept under the chat, in place of the phone's keyboard. Each sends its own label.
 SEARCH_BUTTON, STATUS_BUTTON = "🔍 Search", "ℹ️ Status"
@@ -22,12 +20,6 @@ ASK_TITLE = {**KEYBOARD, "input_field_placeholder": "Title of a film or show"}
 
 def short(text, length):
     return text if len(text) <= length else text[: length - 1] + "…"
-
-
-def fits_caption(text):
-    """Telegram counts the text without its HTML, and most emoji as two."""
-    plain = html.unescape(re.sub(r"<[^>]+>", "", text))
-    return len(plain.encode("utf-16-le")) // 2 <= CAPTION_LIMIT
 
 
 class Chat:
@@ -47,7 +39,7 @@ class Chat:
             state=state,
             nonce=nonce,
             undelivered=True,
-            text=f"<b>{html.escape(entry['title'])}</b>\n{text}",
+            text=f"<b>{html.escape(short(entry['title'], 200))}</b>\n{text}",
             buttons=[
                 [{"text": label, "callback_data": ":".join([action, key, nonce, *map(str, extra)])}]
                 for label, action, *extra in buttons

@@ -7,6 +7,11 @@ from .dates import film_dates, has_ended, season_name, show_dates
 
 PENDING, APPROVED, DECLINED, FAILED, COMPLETED = 1, 2, 3, 4, 5
 
+# Every message of a request starts with where it stands: 🔵 the owner's turn, ⏳ on its way,
+# ✅ ready or 🔴 a problem. A request that ended without a download has ❌.
+READY = "✅ <b>In the library</b>"
+LATER = ("🔔 Later", "remind")
+
 
 class Requests:
     def __init__(self, seerr, chat, store):
@@ -31,7 +36,7 @@ class Requests:
         for request in reversed(approved):
             if str(request["id"]) not in self.entries:
                 key = self.add(request)
-                self.offer_search(key, self.with_dates(key, "✅ Requested and already approved."))
+                self.offer_search(key, self.with_dates(key, "🔵 <b>Requested and approved</b>"))
 
         waiting = {str(r["id"]) for r in pending}
         for key, entry in list(self.entries.items()):
@@ -68,56 +73,71 @@ class Requests:
         return key
 
     def with_dates(self, key, text):
-        return "\n".join(filter(None, [text, self.entries[key]["dates"]]))
+        return "\n".join(filter(None, [text, self.entries[key].get("dates")]))
 
     def ask(self, key, request):
-        who = html.escape((request.get("requestedBy") or {}).get("displayName") or "Someone")
-        text = f"⏳ Requested by {who}."
-        if request["type"] == "tv":
-            names = ", ".join(map(season_name, self.entries[key]["seasons"]))
-            text = f"⏳ Show requested by {who}: {names or 'no season given'}."
-        self.entries[key].update(question=self.with_dates(key, text), who=who)
+        name = (request.get("requestedBy") or {}).get("displayName") or "Someone"
+        self.entries[key]["who"] = html.escape(name)
+        self.set_question(key)
         self.show_question(key)
 
-    def show_question(self, key, problem=""):
+    def set_question(self, key, news=""):
+        """`news` is what a reminder has to say, and takes the place of the dates."""
         entry = self.entries[key]
-        text = entry["question"] + (f"\n\n{problem}" if problem else "")
-        self.chat.show(key, "pending", text, [
-            ("✅ Approve", "approve"),
-            (entry.get("later") or "🔔 Remind me", "remind"),
-            ("❌ Reject", "reject"),
-        ])
+        who = f" · {entry['who']}" if entry.get("who") else ""
+        if news:
+            entry["question"] = f"{news}\nApprove?{who}"
+            return
+        lines = [f"🔵 <b>Approve?</b>{who}"]
+        if entry["type"] == "tv":
+            lines.append(", ".join(map(season_name, entry["seasons"])) or "No season given")
+        entry["question"] = self.with_dates(key, "\n".join(lines))
 
-    def offer_search(self, key, text, label="🔍 Find releases"):
+    def show_question(self, key, problem=""):
+        text = self.entries[key]["question"] + (f"\n\n{problem}" if problem else "")
+        self.chat.show(
+            key, "pending", text, [("✅ Approve", "approve"), LATER, ("❌ Reject", "reject")]
+        )
+
+    def offer_search(self, key, text):
         if self.entries[key]["type"] == "tv":
             self.offer_seasons(key, text)
-            return
-        self.chat.show(key, "approved", text, [
-            (label, "search"), ("🔔 Remind me later", "remind"), ("Not now", "leave"),
-        ])
+        else:
+            self.chat.show(key, "approved", text, [("🔍 Find releases", "search"), LATER])
 
-    def offer_seasons(self, key, text):
+    def offer_seasons(self, key, text=""):
         """Stays in the chat, as a season still airing is searched again for new episodes."""
         entry = self.entries[key]
-        sent = []
-        for season, parts in entry.get("sent", {}).items():
-            filed = entry.get("filed", {}).get(season, [])
-            for mark, some in (("✅", filed), ("⬇️", [p for p in parts if p not in filed])):
+        sent = entry.get("sent", {})
+        filed, coming = [], []
+        for season, parts in sent.items():
+            done = entry.get("filed", {}).get(season, [])
+            for mark, lines, some in (("✅", filed, [p for p in parts if p in done]),
+                                      ("⬇️", coming, [p for p in parts if p not in done])):
                 if some:
                     names = ", ".join(dict.fromkeys(some))
-                    sent.append(f"{mark} {season_name(int(season))}: {names}")
-        text = "\n".join(filter(None, [text, *sent])) or "✅ Approved. Pick a season to search."
+                    lines.append(f"{mark} {season_name(int(season))}: {names}")
+        if not text:
+            if coming:
+                text = "⏳ <b>Downloading</b>"
+            elif sent and len(sent) >= len(entry["seasons"]):
+                text = READY
+            else:
+                text = "🔵 <b>Pick a season</b>"
+                text = text if sent else self.with_dates(key, text)
         buttons = [(f"🔍 {season_name(s)}", "search", s) for s in entry["seasons"]]
         if entry.get("follow"):
             buttons.append(("🔕 Stop reminders", "unfollow"))
         elif not entry.get("ended"):
-            buttons.append(("🔔 Remind me of new episodes", "remind"))
-        self.chat.show(key, "approved", text, buttons)
+            buttons.append(LATER)
+        self.chat.show(key, "approved", "\n".join([text, *filed, *coming]), buttons)
 
     def show_wait(self, key, problem=""):
         entry = self.entries[key]
         wait = entry["wait"]
-        text = f"🔔 {wait['text']}" + (f"\n\n{problem}" if problem else "")
+        # Saved without the icon by a version before it.
+        text = wait["text"] if wait["text"].startswith("⏳") else f"⏳ {wait['text']}"
+        text += f"\n\n{problem}" if problem else ""
         if not wait["approved"]:
             others = [("✅ Approve now", "approve"), ("❌ Reject", "reject")]
         elif entry["type"] == "tv":
@@ -140,14 +160,11 @@ class Requests:
     def show_left(self, key):
         """After the owner leaves a title without picking a release."""
         if self.entries[key]["type"] == "tv":
-            self.offer_search(key, "")
-            return
-        self.chat.show(
-            key,
-            "approved",
-            "Nothing downloaded. The film stays in Radarr, approved.",
-            [("🔍 Search again", "search"), ("🔔 Remind me later", "remind")],
-        )
+            self.offer_seasons(key)
+        else:
+            self.offer_search(
+                key, self.with_dates(key, "🔵 <b>Pick a release when you're ready</b>")
+            )
 
     def approved(self, entry):
         """Whether Seerr's question is settled. A request can wait before or after that."""
@@ -161,18 +178,20 @@ class Requests:
         except ApiError as error:
             if error.status != 404:
                 raise
-            self.chat.show(key, "done", "❌ Deleted in Seerr.")
+            self.chat.show(key, "done", "❌ <b>Deleted in Seerr</b>")
             return
         if status == DECLINED:
-            self.chat.show(key, "done", "❌ Rejected in Seerr.")
+            self.chat.show(key, "done", "❌ <b>Rejected in Seerr</b>")
         elif status == COMPLETED:
-            self.chat.show(key, "done", "✅ Already in the library.")
+            self.chat.show(key, "done", READY)
         elif status == FAILED:
             self.chat.show(
-                key, "done", "⚠️ Approved, but Seerr couldn't pass it on. Open Seerr to retry."
+                key,
+                "done",
+                "🔴 <b>Approved, but Seerr couldn't pass it on</b>\n👉 Open Seerr to retry.",
             )
         elif status == APPROVED:
-            self.offer_search(key, "✅ Approved in Seerr.")
+            self.offer_search(key, self.with_dates(key, "🔵 <b>Approved in Seerr</b>"))
 
     def decide(self, key, decision):
         try:
@@ -183,9 +202,9 @@ class Requests:
             if error.status in (404, 409):
                 self.decided_elsewhere(key)
             else:
-                self.go_back(key, f"⚠️ That didn't work ({error}). Try again.")
+                self.go_back(key, f"🔴 <b>That didn't work</b>\n{error}.\n👉 Try again.")
             return False
 
     def reject(self, key):
         if self.decide(key, "decline"):
-            self.chat.show(key, "done", "❌ Rejected.")
+            self.chat.show(key, "done", "❌ <b>Rejected</b>")

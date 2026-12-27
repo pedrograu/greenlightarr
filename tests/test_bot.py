@@ -29,8 +29,8 @@ class BotTest(BotCase):
         self.world.tap("Approve")
         self.tap("Approve")
         self.assertEqual(1, self.world.count(*SEARCH))
-        self.world.tap("1 ·")
-        self.tap("2 ·")
+        self.world.tap("1.0 GB")
+        self.tap("2.0 GB")
         self.assertEqual(1, len(self.world.grabbed))
 
     def test_made_up_buttons_are_ignored(self):
@@ -115,7 +115,7 @@ class BotTest(BotCase):
         self.wait_until(lambda: self.world.messages)
         self.world.tap("Approve")
         self.wait_until(lambda: "Pick a release" in self.last()["text"])
-        self.world.tap("1 ·")
+        self.world.tap("1.0 GB")
         self.wait_until(lambda: "Downloading" in self.last()["text"])
         process.terminate()
         self.assertEqual(0, process.wait(10))

@@ -30,6 +30,14 @@ class BotCase(unittest.TestCase):
         redirect.__enter__()
         self.addCleanup(redirect.__exit__, None, None, None)
         self.bot = self.start()
+        self.addCleanup(self.check_icons)
+
+    def check_icons(self):
+        """Every message about a title says where it stands right under the title."""
+        for message in self.world.messages.values():
+            title, _, rest = message["text"].partition("\n")
+            if title.startswith("<b>"):
+                self.assertIn(rest[:1], ("🔵", "⏳", "✅", "🔴", "❌"), message["text"])
 
     def start(self):
         url = self.world.url

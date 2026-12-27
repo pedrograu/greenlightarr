@@ -15,10 +15,10 @@ RADARR_KEY = "fake-radarr-key"
 SONARR_KEY = "fake-sonarr-key"
 
 
-def release(number, quality="WEBDL-1080p", rejected=False, allowed=True, movie=7, size=9_000_000_000):
+def release(number, quality="WEBDL-1080p", rejected=False, allowed=True, movie=7):
     return {
         "guid": f"guid-{number}", "indexerId": 1, "title": f"Dune.Part.Two.{number}<x>",
-        "quality": {"quality": {"name": quality}}, "size": size, "seeders": 10 + number,
+        "quality": {"quality": {"name": quality}}, "size": number * 10**9, "seeders": 10 + number,
         "languages": [{"name": "Spanish"}, {"name": "English"}], "mappedMovieId": movie,
         "rejected": rejected, "rejections": ["Not wanted"] if rejected else [],
         "downloadAllowed": allowed,

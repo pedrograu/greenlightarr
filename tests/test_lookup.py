@@ -20,7 +20,7 @@ class LookupTest(BotCase):
         request = self.world.seerr[1]
         self.assertEqual(("movie", 693134), (request["type"], request["media"]["tmdbId"]))
         self.assertEqual(2, len(self.world.messages))  # the question, then the list it became
-        self.assertIn("<b>Dune: Part Two (2024)</b>\n✅ Requested.", self.last()["text"])
+        self.assertIn("<b>Dune: Part Two (2024)</b>\n🔵 <b>Requested</b>", self.last()["text"])
         self.assertEqual(0, self.world.count(*SEARCH))
 
         self.bot.check_seerr()
@@ -49,7 +49,7 @@ class LookupTest(BotCase):
         self.world.new_request_status = 1
         self.search("dune")
         self.tap("Dune: Part Two")
-        self.assertEqual(["✅ Approve", "🔔 Remind me", "❌ Reject"], self.buttons())
+        self.assertEqual(["✅ Approve", "🔔 Later", "❌ Reject"], self.buttons())
         self.tap("Approve")
         self.assertEqual(2, self.world.seerr[1]["status"])
 
@@ -57,7 +57,7 @@ class LookupTest(BotCase):
         self.world.request(5)
         self.search("dune")
         self.tap("Dune: Part Two")
-        self.assertIn("already requested", self.last()["text"])
+        self.assertIn("⏳ <b>Already requested", self.last()["text"])
         self.assertEqual([], self.buttons())
         self.assertEqual([5], list(self.world.seerr))
 

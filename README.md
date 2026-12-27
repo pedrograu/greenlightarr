@@ -14,16 +14,17 @@
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/releases-dark.webp"><img src="docs/releases-light.webp" width="268" alt="After Approve, a list of three releases with quality, languages, size and seeders, and a button for each one"></picture>
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/search-dark.webp"><img src="docs/search-light.webp" width="268" alt="The film is now in the library. Below, a search for another title and what Seerr found"></picture>
 
-<sub>Illustrations, not screenshots. The messages and buttons are the bot's own; the titles, releases and names are made up.</sub>
+<sub>Illustrations of an earlier version, not screenshots: messages are shorter now. The titles, releases and names are made up.</sub>
 
 </div>
 
 ## What it does
 
 - **You choose every download.** After you approve, the bot lists what Radarr or Sonarr finds. Nothing downloads until you tap a release. ⭐ marks the one they rank best, ⚠️ the ones outside your rules and ✅ the one you already have.
+- **See where each title stands.** Messages start with 🔵 your turn, ⏳ on its way, ✅ ready or 🔴 a problem, with what to do about it.
 - **Request from the chat.** Tap 🔍 Search, type a title and tap it to request it. You see what's already in the library or requested.
 - **Know if it's out yet.** Each request shows the film's first digital release date in any country, or when the seasons air, if TMDB has the date.
-- **Nothing gets forgotten.** Tap 🔔 Remind me, and the bot writes again a week after a film's digital release, or two days after each episode airs. ℹ️ Status lists what's waiting.
+- **Nothing gets forgotten.** Tap 🔔 Later, and the bot writes again a week after a film's digital release, or two days after each episode airs. ℹ️ Status lists what's waiting.
 - **Shows, season by season.** Each season has its own search. Whole seasons come first, and you can pick several episodes from one list.
 - **Small and closed.** A few short Python files with no other packages. It opens no ports and obeys only your Telegram account.
 
@@ -160,7 +161,7 @@ docker compose up -d --build
 
 <br>
 
-- The dates come from TMDB through Seerr, and some are missing. 🔜 marks a film that isn't on digital yet.
+- The dates come from TMDB through Seerr, and some are missing. Without a digital date, you see the cinema one.
 - With no date, the bot checks every day and asks you now and then whether to keep waiting.
 - If a film is already out but you found no good release, pick 3 days, a week or a month.
 - Reminders never search by themselves. They arrive from 9:00, in the time zone set in `TZ`.
@@ -177,8 +178,8 @@ docker compose up -d --build
 | `error 401` or `error 403` | The API key or the token is wrong |
 | `Ignored a message from Telegram user …` when you write to the bot | `TELEGRAM_OWNER_ID` isn't your ID. Put that number in `.env` and run `docker compose up -d` again |
 | `Telegram: error 409` | Another program is reading messages with the same token |
-| "It hasn't reached Radarr" | Seerr isn't connected to Radarr, or Radarr isn't its default server |
-| "Already downloading" right after approving | "Enable Automatic Search" is still on in Seerr |
+| "Not in Radarr yet", again and again | Seerr isn't connected to Radarr, or Radarr isn't its default server |
+| "Downloading" right after approving, before you pick | "Enable Automatic Search" is still on in Seerr |
 
 ## Develop
 

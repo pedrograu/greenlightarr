@@ -38,7 +38,7 @@ class Lookup:
         try:
             found = self.seerr.call("GET", "/api/v1/search", {"query": query, "page": 1})
         except ApiError as error:
-            self.chat.say(f"⚠️ The search in Seerr didn't work ({error}).")
+            self.chat.say(f"🔴 The search in Seerr didn't work ({error}).")
             return
         results = [
             r for r in (found or {}).get("results") or [] if r.get("mediaType") in ("movie", "tv")
@@ -85,18 +85,26 @@ class Lookup:
             request = self.seerr.call("POST", "/api/v1/request", body=body)
         except ApiError as error:
             if error.status == 409:
-                problem = "⏳ It's already requested in Seerr."
+                problem = "⏳ <b>Already requested in Seerr</b>"
             elif error.status == 403:
-                problem = "⚠️ Seerr refused it: a request limit, or a missing permission."
+                problem = (
+                    "🔴 <b>Seerr refused it</b>\nA request limit, a blocked title or a missing "
+                    "permission.\n👉 Check it in Seerr."
+                )
             elif error.status is None:
-                problem = "⚠️ Seerr didn't answer. If the request went through, it shows up here soon."
+                problem = (
+                    "🔴 <b>Seerr didn't answer</b>\nThe request may have gone through.\n"
+                    "👉 If it did, it shows up here soon."
+                )
             else:
-                problem = f"⚠️ The request didn't work ({error}). Send the title again to retry."
+                problem = (
+                    f"🔴 <b>The request didn't work</b>\n{error}.\n👉 Search for the title again."
+                )
             self.tell_match(message_id, match, problem)
             return
         if not isinstance(request, dict) or "id" not in request:
             # Seerr answers like this when every season is already requested.
-            self.tell_match(message_id, match, "Nothing left to request in Seerr.")
+            self.tell_match(message_id, match, "✅ <b>Nothing left to request in Seerr</b>")
             return
         request.setdefault("type", match["type"])
         request["media"] = {"tmdbId": match["tmdb"], **(request.get("media") or {})}
@@ -106,7 +114,7 @@ class Lookup:
         if request.get("status") == PENDING:
             self.requests.ask(key, request)
         else:
-            self.requests.offer_search(key, self.requests.with_dates(key, "✅ Requested."))
+            self.requests.offer_search(key, self.requests.with_dates(key, "🔵 <b>Requested</b>"))
 
     def tell_match(self, message_id, match, text):
         message = {

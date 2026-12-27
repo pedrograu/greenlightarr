@@ -19,13 +19,15 @@ class ChatTest(BotCase):
         self.assertIn("/dune.jpg", self.last()["photo"])
         self.assertEqual(2, len(self.world.messages))
 
-    def test_long_release_names_fit_under_the_poster(self):
-        for r in self.world.releases:
-            r.update(title="Dune & " * 40, rejected=True, rejections=["Not wanted " * 20],
+    def test_long_texts_fit_under_the_poster(self):
+        self.world.titles[("movie", 693134)]["title"] = "Dune & " * 60
+        for n, r in enumerate(self.world.releases):
+            r.update(rejected=True, rejections=[f"Not wanted {n} & " * 20],
                      languages=[{"name": "Spanish"}] * 20)
         self.request_and_approve()
         self.assertIn("photo", self.last())
-        self.assertIn("<b>5.</b>", self.last()["text"])
+        self.assertEqual(5, self.last()["text"].count("⚠️"))
+        self.assertIn("Spanish, Spanish +18", self.buttons()[0])
         self.assertEqual(1, len(self.world.messages))
 
     def test_poster_telegram_cannot_use(self):
