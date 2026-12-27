@@ -10,27 +10,27 @@
 
 <br>
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/request-dark.webp"><img src="docs/request-light.webp" width="268" alt="A new request in the chat, with its poster and digital release date, and the buttons Approve, Remind me and Reject"></picture>
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/releases-dark.webp"><img src="docs/releases-light.webp" width="268" alt="After Approve, a list of three releases with quality, languages, size and seeders, and a button for each one"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/request-dark.webp"><img src="docs/request-light.webp" width="268" alt="A new request in the chat, with its poster, who asked and the digital release date, and the buttons Approve, Later and Reject"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/releases-dark.webp"><img src="docs/releases-light.webp" width="268" alt="After Approve, three numbered releases with quality, size, languages, tracker and full name, and a button for each one"></picture>
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/search-dark.webp"><img src="docs/search-light.webp" width="268" alt="The film is now in the library. Below, a search for another title and what Seerr found"></picture>
 
-<sub>Illustrations of an earlier version, not screenshots: messages are shorter now. The titles, releases and names are made up.</sub>
+<sub>Illustrations with the bot's own messages. The titles, releases and names are made up.</sub>
 
 </div>
 
 ## What it does
 
-- **You choose every download.** After you approve, the bot lists what Radarr or Sonarr finds. Nothing downloads until you tap a release. ⭐ marks the one they rank best and ⚠️ the ones outside your rules, with the reason.
-- **See where each title stands.** Messages start with 🔵 your turn, ⏳ on its way, ✅ ready or 🔴 a problem, with what to do about it.
-- **Request from the chat.** Tap 🔍 Search, type a title and tap it to request it. You see what's already in the library or requested.
-- **Know if it's out yet.** Each request shows the film's first digital release date in any country, or when the seasons air, if TMDB has the date.
+- **You choose every download.** After you approve, the bot lists what Radarr or Sonarr finds, and nothing downloads until you tap a release. ⭐ is the one they rank best, and ⚠️ breaks one of your rules. Tap a name to open its page on the tracker.
+- **See where each title stands.** 🔵 is your turn, ⏳ on its way, ✅ ready and 🔴 a problem, with what to do about it.
+- **Request from the chat.** Tap 🔍 Search, type a title and tap it to request it. You see what you already have.
+- **Know if it's out yet.** Each request shows when the film comes out on digital, or when the seasons air.
 - **Nothing gets forgotten.** Tap 🔔 Later, and the bot writes again a week after a film's digital release, or two days after each episode airs. ℹ️ Status lists what's waiting.
-- **Shows, season by season.** Each season has its own search. The list offers what you're missing, whole seasons first, and keeps other versions of what you have behind 🔁. If you have every episode so far, it says so without a search.
+- **Shows, season by season.** Each season has its own search, and lists the episodes you're missing. 🔁 shows other versions of the ones you have.
 - **Small and closed.** A few short Python files with no other packages. It opens no ports and obeys only your Telegram account.
 
 ### Works nicely with Vesty
 
-[Vesty](https://vesty.tv) is my ad-free home screen for Android TV and Google TV, for Plex libraries, coming soon to Google Play. Ask for a title from the sofa and Vesty sends the request to your Seerr, where Greenlightarr picks it up for you to approve. I haven't tested the two together yet. Vesty is optional: Greenlightarr works with any request that reaches Seerr.
+[Vesty](https://vesty.tv) is my ad-free home screen for Android TV and Google TV, for Plex libraries, coming soon to Google Play. Ask for a title from the sofa, and Greenlightarr brings you the request to approve. I haven't tested the two together yet. Vesty is optional: any request that reaches Seerr works.
 
 ## Install
 
@@ -139,7 +139,7 @@ docker compose up -d --build
 ## Good to know
 
 - **Limits.** Each search for releases and each download counts towards your indexer's limits. Looking up a title doesn't, as it only asks Seerr.
-- **Old lists.** Radarr and Sonarr forget a search after about 30 minutes. A tap on an older list downloads nothing and offers a new search.
+- **Old lists.** Radarr and Sonarr forget a search after about 30 minutes. After that, the bot offers a new search.
 - **One owner.** One private chat, and messages in English only.
 
 <details>
@@ -147,13 +147,10 @@ docker compose up -d --build
 
 <br>
 
-- Requests approved before the first start are left alone. Requests still pending are announced.
-- Requests that Seerr approves at once, such as an admin's own, skip the question: the message goes straight to the search buttons.
-- A title requested from Telegram is requested in the name of Seerr's admin account, which owns the API key, so Seerr usually approves it at once. For a show, every season that isn't requested yet is requested.
-- When you look up a title, ✅ means in the library, 🟡 partly there, ⏳ requested and ➕ can be requested.
-- The same message is updated along the way, and changes to ✅ once the title is in your library.
-- If a film's download gets stuck, tap 🔍 Pick another. It shows what Radarr says about it before you search again. The first download stays in Radarr's queue until you remove it there.
-- If Seerr couldn't add a title to Radarr or Sonarr, you can retry or delete the request. Deleting removes only the failed request in Seerr, never files. If you look up a title that an old failed request blocks, 🔴 marks it and you can delete that request too.
+- On the first start, the bot asks about pending requests and leaves approved ones alone.
+- Titles you request from Telegram count as the Seerr admin's, so they usually need no approval. For a show, all its seasons are requested.
+- If a film's download gets stuck, tap 🔍 Pick another. The first one stays in Radarr's queue until you remove it there.
+- If Seerr couldn't add a title to Radarr or Sonarr, you can retry or delete the request. Deleting never removes files.
 - The bot remembers its messages in `state.json`, in the `data` volume. It holds titles and who requested them, but no keys.
 
 </details>
@@ -163,12 +160,9 @@ docker compose up -d --build
 
 <br>
 
-- The dates come from TMDB through Seerr, and some are missing. Without a digital date, you see the cinema one.
-- With no date, the bot checks every day and asks you now and then whether to keep waiting.
-- If a film is already out but you found no good release, pick 3 days, a week or a month.
-- For shows, Sonarr is checked first: you're only told about episodes you don't have.
+- The dates come from TMDB through Seerr. The digital one is the first in any country. If it's missing, you see the cinema one.
+- With no date, the bot asks you now and then whether to keep waiting. If a film is already out, you choose how long to wait.
 - Reminders never search by themselves. They arrive from 9:00, in the time zone set in `TZ`.
-- A request you haven't approved stays pending in Seerr while it waits for a reminder.
 
 </details>
 
@@ -181,7 +175,7 @@ docker compose up -d --build
 | `error 401` or `error 403` | The API key or the token is wrong |
 | `Ignored a message from Telegram user …` when you write to the bot | `TELEGRAM_OWNER_ID` isn't your ID. Put that number in `.env` and run `docker compose up -d` again |
 | `Telegram: error 409` | Another program is reading messages with the same token |
-| "Seerr didn't allow it" | The API key's account needs the "Manage Requests" permission. The key in Settings → General has it |
+| "Seerr didn't allow it" | Use the API key from Settings → General in Seerr |
 | "Not in Radarr yet", again and again | Seerr isn't connected to Radarr, or Radarr isn't its default server |
 | "Downloading" right after approving, before you pick | "Enable Automatic Search" is still on in Seerr |
 

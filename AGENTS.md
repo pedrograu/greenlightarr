@@ -44,13 +44,15 @@ A film's `grabbed` says that a release was sent (`unsure` if it may not be downl
 
 When a title doesn't arrive, `Downloads.arrival` reads the request's status in Seerr. For a failed one, `Requests.show_failed` offers Retry, except for a show Sonarr doesn't know, and Delete.
 
-Search results live only in memory (`Downloads.found`), because Radarr and Sonarr forget them too. A season's list holds what brings an episode not on disk; the rest is behind Other versions.
+Search results live only in memory (`Downloads.found`), because Radarr and Sonarr forget them too. A season's list holds what brings an episode not on disk; the rest is behind Other versions, except what `downloaded` finds in Sonarr's history: releases already imported whose episodes all have a file, even if from a later release. With every episode on disk, nothing is searched until the owner asks for other versions.
+
+`describe_page` writes the lists. Each release has the number of its button and its full name, which is what tells releases apart. If Telegram's limit is near, a page holds fewer, then the names lose the title they repeat, and only then is one cut.
 
 `Reminders.check` looks once a day, from `REMIND_HOUR`, at each title that waits. `plan` gets the dates from Seerr and, for aired episodes, the files from Sonarr (never the indexers), and decides whether to remind, ask or keep waiting. A show with reminders has `follow`, which outlives approval: `told` is the last air day already covered. A reminder is a new message, because Telegram doesn't notify about edits. Tests move the clock by replacing `clock.now`, so call it through the module.
 
 Every message about a title starts, under it, with 🔵 the owner's turn, ⏳ on its way, ✅ ready or 🔴 a problem (❌ if it ended without a download). A problem says what happened, why, and what to do after 👉. 🔔 Later is the only way to leave a question for another day.
 
-Two buttons stay under the chat (`KEYBOARD`): Search and Status. Text is a title to look up in Seerr only right after Search (`Bot.read`, `Bot.asking`); anything else points back to the buttons. The titles found live only in memory too (`Lookup.matches`), with their own nonce, so only the latest list's buttons work. Tapping one requests it in Seerr, and that list's message becomes the new request's message.
+Two buttons stay under the chat (`KEYBOARD`): Search and Status. Text is a title to look up in Seerr only right after Search (`Bot.read`, `Bot.asking`); anything else points back to the buttons. The titles found live only in memory too (`Lookup.matches`), with their own nonce, so only the latest list's buttons work. Tapping one requests it in Seerr, in the name of the admin who owns the API key, and that list's message becomes the new request's message.
 
 ## Rules to keep
 
@@ -61,6 +63,7 @@ Two buttons stay under the chat (`KEYBOARD`): Search and Status. Text is a title
 - **Never call `/api/v3/release` without its filters** (`movieId`, or `seriesId` with `seasonNumber`). Without them it fetches the indexer's whole feed.
 - **Obey only the owner.** `handle` checks the sender of every update. Each button carries a nonce, so old or made-up ones do nothing.
 - **Secrets stay out of logs, messages and `state.json`.** Telegram's URL contains the token, so `ApiError` never includes a URL, and unexpected errors log only their type and place. Redirects are refused, as they would send the API key elsewhere.
+- **Link only to `infoUrl`.** A release's `guid` and `downloadUrl` can carry the owner's personal key: never show or log them, nor an `infoUrl` equal to one (`page_link`).
 - **Save before sending.** `show` stores a message before sending it, so a failed one goes out later.
 - **Escape with `html.escape`** any text that comes from another service: messages use Telegram's HTML mode.
 - **Telegram limits:** 4096 characters per message, 1024 for a photo's caption (requests with a poster) and 64 bytes per button's `callback_data`.
